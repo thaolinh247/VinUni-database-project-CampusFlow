@@ -1,4 +1,4 @@
-# 📌 VinUni-database-project-CampusFlow
+# 📌 VinUni CampusFlow Database
 
 ## 📄 Brief Description: An overview of your system and the problem it aims to solve.
 
