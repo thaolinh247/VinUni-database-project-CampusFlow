@@ -136,13 +136,13 @@ Relationships (summary):
 ---
 
 ## 👥 Team Members and Roles
-
-| Member | Role | Responsibilities |
-|---|---|---|
-| _TBD_ | Team Lead & Database Architect | Requirements, ERD, normalization, DDL, entry/exit stored procedures |
-| _TBD_ | Security & Testing | MySQL roles and grants, hashing and encryption, triggers, gate simulator, integrity and concurrency tests |
-| _TBD_ | Analytics & Performance | Views, window-function reports, indexing, `EXPLAIN` benchmarks, synthetic data |
-| _TBD_ | Web Developer | Flask backend, role-based login, CRUD pages, owner pages, dashboard |
+Member: Huynh Le Hoang Ngoc, Le Hai Ngoc, Nguyen Minh Quyen, Pham Thao Linh
+| Role | Responsibilities |
+|---|---|
+| Team Lead & Database Architect | Requirements, ERD, normalization, DDL, entry/exit stored procedures |
+| Security & Testing | MySQL roles and grants, hashing and encryption, triggers, gate simulator, integrity and concurrency tests |
+| Analytics & Performance | Views, window-function reports, indexing, `EXPLAIN` benchmarks, synthetic data |
+| Web Developer | Flask backend, role-based login, CRUD pages, owner pages, dashboard |
 
 ---
 
