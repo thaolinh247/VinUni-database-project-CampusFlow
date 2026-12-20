@@ -26,22 +26,6 @@ The campus already uses license plate recognition (LPR) cameras. This project do
 
 ---
 
-## 🚦 Project Status (Dec 20)
-
-| Part | Status |
-|---|---|
-| ERD v3.2, relational schema (17 tables, 3NF + justified redundancy) | ✅ Done — [`docs/ERD_schema.md`](docs/ERD_schema.md) |
-| DDL with PK / FK / UNIQUE / CHECK, generated columns, integrity triggers | ✅ Done — [`sql/schema.sql`](sql/schema.sql) |
-| Reference data (person/vehicle types, gates, lanes, policies) | ✅ Done — [`sql/seed_minimal.sql`](sql/seed_minimal.sql) |
-| Constraint tests (41 expected rejections) and DB-level concurrency tests | ✅ Passing on MySQL 8.0.46 |
-| Procedure-level test plan | ✅ Written — [`docs/test_plan.md`](docs/test_plan.md) |
-| Entry / exit / override / access-code / guest-pass procedures | ⏳ In progress (until Dec 24) |
-| MySQL roles and grants, append-only log triggers, scheduled events | ⏳ Planned |
-| Gate simulator, synthetic data, views and reports, index benchmarks | ⏳ Planned |
-| Flask web app and dashboard | ⏳ Planned |
-
----
-
 ## 🎯 Functional & Non-functional Requirements
 
 ### Functional Requirements
