@@ -4,6 +4,8 @@ Owner: Security & Testing (Hoang Ngoc), with Database (Quyen) writing each proce
 Rule from CONTEXT.md §10: write these tests together with each procedure, not after.
 Schema-level tests already pass: `test_constraints.sql` (41 rejections) and `test_concurrency_db.py` (DB backstop for the two race cases). The tests below go through the procedures, the same way the gate simulator will.
 
+**Status (Dec 20):** implemented in `sql/test_procedures.py` (P1–P8, R1–R26, Q1–Q2, T4–T6, plus extra checks R9b, R9c, R28–R30, X1: 53 checks) and `sql/test_concurrency_procs.py` (C1–C11, C3b, C6b, R27; 50 rounds each, C1 / C6 / C8 / C10 / C11 also passed at 300 rounds). All pass on MySQL 8.0.46. Still to do with the scheduled events: C12, T1–T3; T7 is covered by `test_constraints.sql`. Run everything with `bash sql/run_all_tests.sh`.
+
 Every test also checks the log: exactly one `gate_events` row per request_id, with the expected `result` and `reject_reason`; for accepted events, lane and credential equal the session's.
 
 ## Positive flows
@@ -31,7 +33,7 @@ Every test also checks the log: exactly one `gate_events` row per request_id, wi
 | R6 | Guest pass of an owned vehicle (issue attempt) | Issue procedure refuses |
 | R7 | Expired ENTRY code (expires_at in the past, scheduled event not yet run) | Rejected (CODE_EXPIRED) |
 | R8 | Code of vehicle B shown with plate of vehicle A | Rejected CODE_MISMATCH; presented_code_id = B's code, code_id NULL; counts as a failed scan for A |
-| R9 | 5 failed scans for one vehicle | Code revoked; CODE_LOCKED alert |
+| R9 | 5 failed scans for one vehicle (any code rejection: unknown, another vehicle's, wrong type, used, revoked, expired) | Code revoked; CODE_LOCKED alert |
 | R10 | EXIT code made in session S1, vehicle exits by card, re-enters (S2), uses the code | Rejected (code revoked at S1 close) |
 | R11 | Entry at an OUT lane | Rejected WRONG_DIRECTION |
 | R12 | Entry while the vehicle already has an open session | Rejected; DUPLICATE_ENTRY alert linked to the open session |

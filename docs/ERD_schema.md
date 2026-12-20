@@ -1,7 +1,7 @@
 # CampusFlow — ERD v3.2 & relational schema (Dec 20)
 
 Source of truth: `sql/schema.sql`. The "Schema" section below is generated from the live database by `schema_doc.py`, so it matches the SQL exactly; regenerate it after every schema change.
-Tests on MySQL 8.0.46: `test_constraints.sql` (run with `sql/run_tests.py`) — all 41 expected rejections fire on the intended constraint or trigger; `test_concurrency_db.py` — two threads racing on the same vehicle's entry and on the same EXIT code, exactly one wins in 20/20 rounds each. Procedure-level test plan: `docs/test_plan.md`.
+Tests on MySQL 8.0.46: `test_constraints.sql` (run with `sql/run_tests.py`) — all 41 expected rejections fire on the intended constraint or trigger; `test_concurrency_db.py` — two threads racing on the same vehicle's entry and on the same EXIT code, exactly one wins in 20/20 rounds each. Procedures: `sql/procedures.sql` (section "Procedures" below); `test_procedures.py` (53 checks) and `test_concurrency_procs.py` (13 race scenarios, 50 rounds each) pass, see `docs/test_plan.md`.
 Diagrams: `docs/erd/campusflow_physical_erd.png` (physical ERD), `docs/erd/campusflow.dbml` (DBML source, for dbdiagram.io). 17 entities, 37 relationships. Policy choice: `policy_select.sql` (reference query, tested).
 
 ## Schema (generated; _pk_ = primary key, types without UNSIGNED, no NULL mark = NOT NULL)
@@ -118,6 +118,34 @@ Removed because they were transitive dependencies with no such reason:
 - `parking_sessions.person_id` (card holder = entry_card_id → cards.person_id).
 - `permits.person_id` and `access_codes.issued_by_person_id` (v3.1): since a vehicle row never changes owner, `vehicle_id → owner_person_id` holds, so holder / issuer = `vehicles.owner_person_id`. Nothing is lost, history included.
 
+## Procedures (`sql/procedures.sql`)
+
+Every gate operation and every write with a business rule goes through one of these. Gate procedures never SIGNAL for a refused scan: they log `gate_events` (REJECTED + `reject_reason`) and return. The others SIGNAL `45000` with a message and change nothing.
+
+| Procedure | Caller | Parameters (IN → OUT) | Does |
+|---|---|---|---|
+| `sp_entry` | gate | request_id, lane_id, plate_hmac, card_uid_hmac, code_hmac → result, reject_reason, session_id | Entry by owner card, ENTRY code, or (nothing presented, ownerless vehicle) guest pass by plate |
+| `sp_exit` | gate | same as sp_entry | Exit by owner card, EXIT code, or the session's guest pass |
+| `sp_guard_override_entry` | GUARD | request_id, lane_id, plate_hmac, guard_user_id, override_reason → same | Entry without a credential; permit, blacklist, open session and policy still checked; MANUAL_OVERRIDE |
+| `sp_guard_override_exit` | GUARD | same | Exit whatever the credentials; no open session → only logged; MANUAL_OVERRIDE |
+| `sp_create_access_code` | OWNER | user_id, vehicle_id, code_type, code_hmac → code_id, expires_at | ENTRY (off campus) or EXIT (on campus) code, 1 hour, needs a valid permit; revokes the previous valid code |
+| `sp_revoke_access_code` | OWNER | user_id, code_id → revoked | Owner cancels a code; FALSE if it was no longer valid |
+| `sp_issue_guest_pass` | GUARD | guard_user_id, plate_hmac, plate_enc, plate_masked, vehicle_type_id, person_type_id, visitor_name, visitor_phone_enc, valid_until → guest_pass_id, vehicle_id | Creates the ownerless vehicle row for a new plate; refused for owned / banned / on-campus vehicles; revokes unused older passes |
+| `sp_issue_permit` | ADMIN | user_id, vehicle_id, valid_from, valid_until → permit_id | Issue / renew (vehicle row locked; overlap trigger as backstop); audited |
+| `sp_assign_owner` | ADMIN | user_id, vehicle_id, person_id | Ownerless vehicle → owner; revokes its ACTIVE guest passes; refused on campus; audited |
+| `sp_transfer_vehicle` | ADMIN | user_id, vehicle_id, new_owner_person_id → new_vehicle_id | Sale in one transaction (see rules); audited |
+
+Internal, not granted to any role: `sp_gate_entry_core`, `sp_gate_exit_core`, `sp_lock_vehicle_by_plate`, `sp_code_failed_scan`, `fn_user_has_role`.
+
+Implementation rules:
+- Each call: COMMIT any caller transaction, READ COMMITTED, one transaction; time = NOW(3) read once (tests move it with SET TIMESTAMP).
+- The vehicle row is always locked by PRIMARY KEY (`sp_lock_vehicle_by_plate` looks the plate up without a lock, locks the row, re-checks it is still ACTIVE). Locking through the `active_plate` index deadlocked with `sp_transfer_vehicle` (found by test C11).
+- Idempotency: a known request_id returns the stored result; two identical request_ids at the same instant → the loser catches the duplicate key on `gate_events.request_id` and returns the winner's result.
+- Entry check order: lane direction → gate / lane ACTIVE → blacklist → vehicle known → no open session → credential → permit (or guest pass) → policy. Exit: lane direction → gate / lane ACTIVE → vehicle known → open session → credential (REVOKED / SUSPENDED rejected, validity windows not checked).
+- Card and code both presented → the card is used.
+- Failed code scans (counted against the vehicle's valid code; the 5th revokes it with CODE_LOCKED): every code rejection (UNKNOWN_CODE, CODE_MISMATCH, CODE_WRONG_TYPE, CODE_USED, CODE_REVOKED / CODE_LOCKED, CODE_EXPIRED). A rejection decided before the code is read (e.g. DUPLICATE_ENTRY, NO_OPEN_SESSION) does not count. If the vehicle has no valid code, there is nothing to lock: the scan is only logged.
+- Alerts: DUPLICATE_ENTRY and EXPIRED_PASS once per session; BLACKLIST_HIT once per plate while unresolved; EXIT_WITHOUT_SESSION on every exit scan with no open session; MANUAL_OVERRIDE for each accepted override (a refused override is only logged).
+
 ## Rules enforced in procedures / triggers (not by DDL)
 - Entry card belongs to the vehicle's owner (cards belong to people, not vehicles), and the card holder must be an ACTIVE person (restricting an individual = person INACTIVE, cards SUSPENDED/REVOKED, permits revoked).
 - entry_code_id has code_type ENTRY; exit_code_id has code_type EXIT; an EXIT code can be created only while the vehicle has an open session.
@@ -187,6 +215,7 @@ Removed because they were transitive dependencies with no such reason:
 17. An unrecognised credential is recorded through `reject_reason` codes (UNKNOWN_CARD, UNKNOWN_CODE, NO_CREDENTIAL…), not a credential_type column.
 
 ## History
+- Procedures (Dec 20, no schema change): `sql/procedures.sql` with the 10 public procedures above; procedure and race tests; vehicle row locked by primary key (deadlock found by C11 fixed).
 - v1 (Dec 18): preliminary schema in CONTEXT.md §5.
 - v2 (Dec 18): §9 decisions — gate_lanes, ENTRY/EXIT codes, policy_id on sessions, override columns, alert dedupe; removed sessions.person_id and access_codes.session_id.
 - v3.2 final touches (Dec 20): person_type_id renamed applied_person_type_id; reject_reason code list; guest passes by plate (no token).

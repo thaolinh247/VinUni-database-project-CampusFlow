@@ -144,10 +144,15 @@ Relationships (summary):
 └── sql/
     ├── schema.sql             # DDL + integrity triggers (drops and recreates `campusflow`)
     ├── seed_minimal.sql       # lookup data, gates, lanes, access policies
+    ├── procedures.sql         # stored procedures: gate entry/exit, overrides, access codes, guest passes, permits, sales
     ├── policy_select.sql      # reference query for choosing the access policy
     ├── test_constraints.sql   # constraint smoke tests (41 expected rejections)
     ├── run_tests.py           # runs test_constraints.sql and reports PASS / FAIL
     ├── test_concurrency_db.py # DB-level race tests (same vehicle, same EXIT code)
+    ├── test_procedures.py     # procedure tests (test plan P, R, Q, T)
+    ├── test_concurrency_procs.py # procedure race tests (test plan C1-C11, R27)
+    ├── proc_testlib.py        # shared fixtures for the two procedure test files
+    ├── run_all_tests.sh       # runs every suite, each on a fresh database
     ├── schema_doc.py          # regenerates the schema section of docs/ERD_schema.md
     └── to_dbml.py             # exports the live schema to DBML
 ```
@@ -164,13 +169,13 @@ pip install -r requirements.txt
 # 1. Build the database (WARNING: drops any existing `campusflow` database)
 mysql -u root -p < sql/schema.sql
 mysql -u root -p < sql/seed_minimal.sql
+mysql -u root -p campusflow < sql/procedures.sql
 
-# 2. Constraint tests: every line must print PASS, ending with "FAILED CHECKS: 0"
-python3 sql/run_tests.py sql/test_constraints.sql
-
-# 3. Concurrency tests: rebuild a fresh database first (steps in 1), then
-python3 sql/test_concurrency_db.py
+# 2. All tests, each suite on a freshly rebuilt database (drops `campusflow` each time)
+MYSQL="mysql -u root -p" bash sql/run_all_tests.sh
 ```
+
+Each suite needs its own fresh database (`test_constraints.sql` writes rows directly, bypassing the procedures). To run one suite by hand, rebuild with step 1, then `python3 sql/run_tests.py sql/test_constraints.sql`, `python3 sql/test_concurrency_db.py`, or `python3 sql/test_procedures.py && python3 sql/test_concurrency_procs.py` (these two can share one database).
 
 The Python scripts currently connect as `root` through the local socket `/var/run/mysqld/mysqld.sock`; change the `connect(...)` call at the top of each script if your MySQL setup differs. Never commit passwords or HMAC / encryption keys: put them in a local `.env` file (ignored by Git).
 

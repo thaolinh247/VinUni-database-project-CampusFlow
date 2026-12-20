@@ -1,0 +1,299 @@
+"""Procedure-level concurrency tests for CampusFlow (docs/test_plan.md C1-C11, R27).
+
+Threads with their own connections are released at the same instant (threading.Barrier)
+and call the real procedures, like gates and browser tabs would. Each scenario runs
+ROUNDS times on fresh fixtures; after every scenario the global invariants are checked.
+A deadlock or any unexpected error fails the test.
+
+Run after test_procedures.py's setup (fresh schema + seed + procedures.sql):
+  python3 test_concurrency_procs.py
+"""
+import os
+import random
+import sys
+import threading
+import time
+import mysql.connector
+from proc_testlib import *
+
+ROUNDS = int(os.environ.get('ROUNDS', 50))
+last_race = {'seconds': 0.0}
+failures = []
+
+
+def race(*jobs):
+    """Run each job(conn) in its own thread, all released together. Returns results in order;
+    a refused procedure gives ('refused', msg), any other DB error ('error', errno, msg)."""
+    n = len(jobs)
+    barrier = threading.Barrier(n)
+    out = [None] * n
+    conns = [connect() for _ in range(n)]
+    t_start, t_end = [0.0] * n, [0.0] * n
+
+    def run(i):
+        c = conns[i]
+        barrier.wait()
+        t_start[i] = time.time()
+        try:
+            out[i] = jobs[i](c)
+        except mysql.connector.Error as e:
+            c.rollback()
+            out[i] = ('refused', e.msg) if e.sqlstate == '45000' else ('error', e.errno, e.msg)
+        t_end[i] = time.time()
+
+    ts = [threading.Thread(target=run, args=(i,)) for i in range(n)]
+    for t in ts: t.start()
+    for t in ts: t.join()
+    for c in conns: c.close()
+    last_race['seconds'] = max(t_end) - min(t_start)
+    return out
+
+
+def errors(results):
+    return [r for r in results if isinstance(r, tuple) and r and r[0] == 'error']
+
+
+def scenario(name, rounds=ROUNDS):
+    def deco(fn):
+        c = connect()
+        bad = None
+        t0 = time.time()
+        try:
+            for i in range(rounds):
+                msg = fn(c)
+                if msg:
+                    bad = f'round {i + 1}: {msg}'
+                    break
+        except Exception as e:
+            bad = repr(e)
+        broken = broken_invariants(c)
+        if broken and not bad:
+            bad = 'invariants broken: ' + ', '.join(broken)
+        c.close()
+        dt = time.time() - t0
+        if bad:
+            failures.append(name); print(f'FAIL | {name} | {bad}')
+        else:
+            print(f'PASS | {name} | {rounds} rounds, {dt:.1f}s')
+        return fn
+    return deco
+
+
+def accepted(results):
+    return sum(1 for r in results if isinstance(r, tuple) and r and r[0] == 'ACCEPTED')
+
+
+@scenario('C1 two gates call sp_entry for the same vehicle at the same instant')
+def _(c):
+    r = registered(c)
+    res = race(lambda k: entry(k, MAIN_IN, r.plate, card=r.card),
+               lambda k: entry(k, SIDE_IN, r.plate, card=r.card))
+    if errors(res): return f'errors {errors(res)}'
+    if accepted(res) != 1: return f'accepted {accepted(res)}: {res}'
+    if sorted(x[1] or '' for x in res) != ['', 'DUPLICATE_ENTRY']: return f'reasons {res}'
+    if q1(c, "SELECT COUNT(*) FROM parking_sessions WHERE vehicle_id=%s", (r.vehicle,)) != 1: return 'sessions != 1'
+
+
+@scenario('C2 two gates scan the same EXIT code at the same instant')
+def _(c):
+    r = registered(c)
+    entry(c, MAIN_IN, r.plate, card=r.card)
+    code_id, tok = new_code(c, r, 'EXIT')
+    res = race(lambda k: exit_(k, MAIN_OUT, r.plate, code=tok),
+               lambda k: exit_(k, SIDE_OUT, r.plate, code=tok))
+    if errors(res): return f'errors {errors(res)}'
+    if accepted(res) != 1: return f'accepted {accepted(res)}: {res}'
+    if q1(c, "SELECT COUNT(*) FROM parking_sessions WHERE exit_code_id=%s", (code_id,)) != 1: return 'code not used once'
+
+
+@scenario('C3 different vehicles at different gates in parallel', rounds=5)
+def _(c):
+    n = 8
+    regs = [registered(c) for _ in range(2 * n)]
+    t0 = time.time()
+    for r in regs[:n]:                                       # serial baseline
+        if entry(c, MAIN_IN, r.plate, card=r.card)[0] != 'ACCEPTED': return 'serial entry refused'
+    serial = time.time() - t0
+    res = race(*[(lambda k, r=r, i=i: entry(k, MAIN_IN if i % 2 else SIDE_IN, r.plate, card=r.card))
+                 for i, r in enumerate(regs[n:])])
+    parallel = last_race['seconds']
+    if errors(res): return f'errors {errors(res)}'
+    if accepted(res) != n: return f'accepted {accepted(res)} of {n}'
+    print(f'       serial {n} entries {serial * 1000:.0f} ms, parallel {parallel * 1000:.0f} ms')
+
+
+@scenario('C3b a vehicle held locked does not block another vehicle (no global lock)', rounds=5)
+def _(c):
+    a = registered(c); b = registered(c)
+    holder = connect()
+    cur = holder.cursor()
+    cur.execute("START TRANSACTION")
+    cur.execute("SELECT vehicle_id FROM vehicles WHERE vehicle_id=%s FOR UPDATE", (a.vehicle,)); cur.fetchall()
+    k = connect()
+    cur2 = k.cursor(); cur2.execute("SET SESSION innodb_lock_wait_timeout = 1"); cur2.close()
+    t0 = time.time()
+    res_b = entry(k, MAIN_IN, b.plate, card=b.card)
+    took = time.time() - t0
+    try:
+        entry(k, SIDE_IN, a.plate, card=a.card)
+        blocked = False
+    except mysql.connector.Error as e:
+        k.rollback(); blocked = e.errno == 1205
+    holder.rollback(); holder.close(); k.close()
+    if res_b[0] != 'ACCEPTED' or took > 0.5: return f'B waited {took:.2f}s: {res_b}'
+    if not blocked: return 'A was not serialized behind the held lock'
+
+
+@scenario('C4 mixed entry/exit load, many threads', rounds=3)
+def _(c):
+    regs = [registered(c) for _ in range(6)]
+    g = guard(c)
+    plates = [H(uid('plate')) for _ in range(3)]
+    for p in plates:
+        guest_pass(c, g, p, valid_until='2026-12-22 10:00:00')
+
+    def worker(k):
+        rnd = random.Random()
+        n_err = []
+        for _ in range(40):
+            r = rnd.choice(regs)
+            op = rnd.random()
+            try:
+                if op < 0.4:
+                    entry(k, rnd.choice((MAIN_IN, SIDE_IN)), r.plate, card=r.card)
+                elif op < 0.8:
+                    exit_(k, rnd.choice((MAIN_OUT, SIDE_OUT)), r.plate, card=r.card)
+                elif op < 0.9:
+                    p = rnd.choice(plates)
+                    (entry if rnd.random() < 0.5 else exit_)(k, rnd.choice((MAIN_IN, MAIN_OUT)), p)
+                else:
+                    try:
+                        new_code(k, r, rnd.choice(('ENTRY', 'EXIT')))
+                    except mysql.connector.Error as e:
+                        k.rollback()
+                        if e.sqlstate != '45000': raise
+            except mysql.connector.Error as e:
+                k.rollback(); n_err.append((e.errno, e.msg))
+        return ('done', n_err)
+
+    res = race(*[worker for _ in range(8)])
+    errs = [e for r in res for e in (r[1] if r[0] == 'done' else [r])]
+    if errs: return f'errors {errs[:3]}'
+
+
+@scenario('C5 two gates call sp_exit with the owner card at the same instant')
+def _(c):
+    r = registered(c)
+    entry(c, MAIN_IN, r.plate, card=r.card)
+    res = race(lambda k: exit_(k, MAIN_OUT, r.plate, card=r.card),
+               lambda k: exit_(k, SIDE_OUT, r.plate, card=r.card))
+    if errors(res): return f'errors {errors(res)}'
+    if sorted(x[1] or '' for x in res) != ['', 'NO_OPEN_SESSION']: return f'{res}'
+    if q1(c, "SELECT COUNT(*) FROM gate_events WHERE vehicle_id=%s AND direction='OUT'", (r.vehicle,)) != 2:
+        return 'both not logged'
+
+
+@scenario('C6 the same request_id sent twice at the same instant (gate retry)')
+def _(c):
+    r = registered(c)
+    rid = uid('req')
+    res = race(lambda k: entry(k, MAIN_IN, r.plate, card=r.card, rid=rid),
+               lambda k: entry(k, MAIN_IN, r.plate, card=r.card, rid=rid))
+    if errors(res): return f'errors {errors(res)}'
+    if res[0] != res[1] or res[0][0] != 'ACCEPTED': return f'results differ {res}'
+    if q1(c, "SELECT COUNT(*) FROM gate_events WHERE request_id=%s", (rid,)) != 1: return 'events != 1'
+    if q1(c, "SELECT COUNT(*) FROM parking_sessions WHERE vehicle_id=%s", (r.vehicle,)) != 1: return 'sessions != 1'
+
+
+@scenario('C6b the same request_id at the same instant for an unknown plate (no vehicle lock)')
+def _(c):
+    rid = uid('req')
+    plate = H(uid('ghost'))
+    res = race(lambda k: entry(k, MAIN_IN, plate, rid=rid), lambda k: entry(k, MAIN_IN, plate, rid=rid))
+    if errors(res): return f'errors {errors(res)}'
+    if res[0] != res[1] or res[0][1] != 'UNKNOWN_VEHICLE': return f'{res}'
+    if q1(c, "SELECT COUNT(*) FROM gate_events WHERE request_id=%s", (rid,)) != 1: return 'events != 1'
+
+
+@scenario('C7 owner creates a QR code from two browser tabs at the same instant')
+def _(c):
+    r = registered(c)
+    res = race(lambda k: new_code(k, r, 'ENTRY'), lambda k: new_code(k, r, 'ENTRY'))
+    if errors(res): return f'errors {errors(res)}'
+    if q1(c, "SELECT COUNT(*) FROM access_codes WHERE vehicle_id=%s AND valid_flag=1", (r.vehicle,)) != 1:
+        return 'valid codes != 1'
+    if q1(c, "SELECT COUNT(*) FROM access_codes WHERE vehicle_id=%s", (r.vehicle,)) != 2: return 'both not created'
+
+
+@scenario('C8 owner exits by card while a friend scans the EXIT code at another gate')
+def _(c):
+    r = registered(c)
+    _, _, sid = entry(c, MAIN_IN, r.plate, card=r.card)
+    code_id, tok = new_code(c, r, 'EXIT')
+    res = race(lambda k: exit_(k, MAIN_OUT, r.plate, card=r.card),
+               lambda k: exit_(k, SIDE_OUT, r.plate, code=tok))
+    if errors(res): return f'errors {errors(res)}'
+    if accepted(res) != 1: return f'accepted {accepted(res)}: {res}'
+    used, revoked = q(c, "SELECT used_at IS NOT NULL, revoked_at IS NOT NULL FROM access_codes WHERE code_id=%s",
+                      (code_id,))[0]
+    if used + revoked != 1: return f'code used={used} revoked={revoked}'
+
+
+@scenario('C9 owner revokes a code while it is being scanned')
+def _(c):
+    r = registered(c)
+    code_id, tok = new_code(c, r, 'ENTRY')
+    res = race(lambda k: entry(k, MAIN_IN, r.plate, code=tok),
+               lambda k: call(k, 'sp_revoke_access_code', r.user, code_id, None))
+    if errors(res): return f'errors {errors(res)}'
+    scan, rev = res[0], res[1][2]
+    used, revoked = q(c, "SELECT used_at IS NOT NULL, revoked_at IS NOT NULL FROM access_codes WHERE code_id=%s",
+                      (code_id,))[0]
+    scan_won = scan[0] == 'ACCEPTED' and rev == 0 and used and not revoked
+    revoke_won = scan[1] == 'CODE_REVOKED' and rev == 1 and revoked and not used
+    if not (scan_won or revoke_won): return f'scan={scan} revoke={rev} used={used} revoked={revoked}'
+
+
+@scenario('C10 two wrong scans at the same instant when failed_attempts = 4')
+def _(c):
+    r = registered(c)
+    code_id, _ = new_code(c, r, 'ENTRY')
+    ex(c, "UPDATE access_codes SET failed_attempts = 4 WHERE code_id=%s", (code_id,))
+    res = race(lambda k: entry(k, MAIN_IN, r.plate, code=H(uid('wrong'))),
+               lambda k: entry(k, SIDE_IN, r.plate, code=H(uid('wrong'))))
+    if errors(res): return f'errors {errors(res)}'
+    att, revoked = q(c, "SELECT failed_attempts, revoked_at IS NOT NULL FROM access_codes WHERE code_id=%s",
+                     (code_id,))[0]
+    if (att, revoked) != (5, 1): return f'attempts={att} revoked={revoked}'
+    n = q1(c, "SELECT COUNT(*) FROM alerts a JOIN gate_events e ON e.event_id=a.event_id "
+              "WHERE e.vehicle_id=%s AND a.alert_type='CODE_LOCKED'", (r.vehicle,))
+    if n != 1: return f'CODE_LOCKED alerts {n}'
+
+
+@scenario('C11 sp_transfer_vehicle and sp_entry for the same vehicle at the same instant')
+def _(c):
+    r = registered(c)
+    a = admin(c); buyer = person(c)
+    res = race(lambda k: entry(k, MAIN_IN, r.plate, card=r.card),
+               lambda k: call(k, 'sp_transfer_vehicle', a, r.vehicle, buyer, None))
+    if errors(res): return f'errors {errors(res)}'
+    ent, tr = res
+    entry_won = ent[0] == 'ACCEPTED' and tr[0] == 'refused' and 'on campus' in tr[1]
+    transfer_won = tr[0] != 'refused' and ent == ('REJECTED', 'CARD_INVALID', None)
+    if not (entry_won or transfer_won): return f'entry={ent} transfer={tr}'
+
+
+@scenario('R27 two admins issue overlapping permits for one vehicle at the same instant')
+def _(c):
+    r = registered(c, with_permit=False)
+    a1, a2 = admin(c), admin(c)
+    res = race(lambda k: call(k, 'sp_issue_permit', a1, r.vehicle, '2026-09-01', None, None),
+               lambda k: call(k, 'sp_issue_permit', a2, r.vehicle, '2026-10-01', '2027-01-01', None))
+    if errors(res): return f'errors {errors(res)}'
+    refused = [x for x in res if x[0] == 'refused']
+    if len(refused) != 1 or 'overlaps' not in refused[0][1]: return f'{res}'
+    if q1(c, "SELECT COUNT(*) FROM permits WHERE vehicle_id=%s", (r.vehicle,)) != 1: return 'permits != 1'
+
+
+print(f'{len(failures)} failed')
+sys.exit(1 if failures else 0)
