@@ -1,8 +1,8 @@
 # CampusFlow — ERD v3.2 & relational schema (Dec 20)
 
-Source of truth: `schema.sql`. The "Schema" section below is generated from the live database by `schema_doc.py`, so it matches the SQL exactly; regenerate it after every schema change.
-Tests on MySQL 8.0.46: `test_constraints.sql` (run with `run_tests.py`) — all 41 expected rejections fire on the intended constraint or trigger; `test_concurrency_db.py` — two threads racing on the same vehicle's entry and on the same EXIT code, exactly one wins in 20/20 rounds each. Procedure-level test plan: `claude/test_plan.md`.
-Diagrams: `campusflow_crowsfoot.png` (logical), `campusflow_chen.png` (keys only), `campusflow.dbml` (physical, for dbdiagram.io). 17 entities, 37 relationships. Policy choice: `policy_select.sql` (reference query, tested).
+Source of truth: `sql/schema.sql`. The "Schema" section below is generated from the live database by `schema_doc.py`, so it matches the SQL exactly; regenerate it after every schema change.
+Tests on MySQL 8.0.46: `test_constraints.sql` (run with `sql/run_tests.py`) — all 41 expected rejections fire on the intended constraint or trigger; `test_concurrency_db.py` — two threads racing on the same vehicle's entry and on the same EXIT code, exactly one wins in 20/20 rounds each. Procedure-level test plan: `docs/test_plan.md`.
+Diagrams: `docs/erd/campusflow_physical_erd.png` (physical ERD), `docs/erd/campusflow.dbml` (DBML source, for dbdiagram.io). 17 entities, 37 relationships. Policy choice: `policy_select.sql` (reference query, tested).
 
 ## Schema (generated; _pk_ = primary key, types without UNSIGNED, no NULL mark = NOT NULL)
 
