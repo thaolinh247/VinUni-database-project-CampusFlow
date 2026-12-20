@@ -1,0 +1,109 @@
+"""DB-level concurrency backstop tests for CampusFlow.
+
+Two gates (threads, separate connections) race on the same vehicle WITHOUT any
+procedure-level locking. The UNIQUE constraints alone must let exactly one win.
+The real gate procedures add SELECT ... FOR UPDATE on the vehicle row on top of this;
+procedure-level versions of these tests belong with sp_entry / sp_exit.
+
+Run on a fresh database: schema.sql + seed_minimal.sql, then
+  python3 test_concurrency_db.py
+"""
+import threading
+import mysql.connector
+
+SOCK = '/var/run/mysqld/mysqld.sock'
+
+
+def conn():
+    return mysql.connector.connect(user='root', unix_socket=SOCK, database='campusflow')
+
+
+def setup():
+    c = conn(); cur = c.cursor()
+    cur.execute("INSERT INTO persons (person_type_id, full_name, email) VALUES (1,'Race Owner','race@test.local')")
+    owner = cur.lastrowid
+    cur.execute("INSERT INTO vehicles (vehicle_type_id, owner_person_id, plate_hmac, plate_enc, plate_masked) "
+                "VALUES (1,%s,UNHEX(SHA2('race-plate',256)),0x00,'99X-***99')", (owner,))
+    vehicle = cur.lastrowid
+    cur.execute("INSERT INTO permits (vehicle_id, valid_from) VALUES (%s,'2026-01-01')", (vehicle,))
+    permit = cur.lastrowid
+    c.commit(); c.close()
+    return owner, vehicle, permit
+
+
+def race(work, n=2):
+    """Run work(i) in n threads released at the same instant; return list of 'ok' / error text."""
+    barrier = threading.Barrier(n)
+    results = [None] * n
+
+    def run(i):
+        c = conn(); c.start_transaction()
+        try:
+            barrier.wait()
+            work(c.cursor(), i)
+            c.commit(); results[i] = 'ok'
+        except mysql.connector.Error as e:
+            c.rollback(); results[i] = f'{e.errno} {e.msg[:70]}'
+        finally:
+            c.close()
+
+    ts = [threading.Thread(target=run, args=(i,)) for i in range(n)]
+    [t.start() for t in ts]; [t.join() for t in ts]
+    return results
+
+
+def scalar(sql, args=()):
+    c = conn(); cur = c.cursor(); cur.execute(sql, args); v = cur.fetchone()[0]; c.close(); return v
+
+
+def main():
+    owner, vehicle, permit = setup()
+    failures = 0
+
+    # Test 1: two gates open a session for the same vehicle at the same time
+    for rnd in range(20):
+        res = race(lambda cur, i: cur.execute(
+            "INSERT INTO parking_sessions (vehicle_id, applied_person_type_id, permit_id, entry_lane_id, entry_time) "
+            "VALUES (%s,1,%s,%s,NOW(3))", (vehicle, permit, 1 if i == 0 else 3)))
+        opened = scalar("SELECT COUNT(*) FROM parking_sessions WHERE vehicle_id=%s AND exit_time IS NULL", (vehicle,))
+        if res.count('ok') != 1 or opened != 1:
+            failures += 1; print('T1 FAIL', rnd, res, opened)
+        # close it for the next round
+        c = conn(); cur = c.cursor()
+        cur.execute("UPDATE parking_sessions SET exit_time=NOW(3), exit_lane_id=2 "
+                    "WHERE vehicle_id=%s AND exit_time IS NULL", (vehicle,))
+        c.commit(); c.close()
+    print('T1 same-vehicle double entry, 20 rounds:', 'PASS' if failures == 0 else 'FAIL')
+
+    # Test 2: two gates accept the same EXIT code for the open session at the same time
+    f2 = 0
+    for rnd in range(20):
+        c = conn(); cur = c.cursor()
+        cur.execute("INSERT INTO parking_sessions (vehicle_id, applied_person_type_id, permit_id, entry_lane_id, entry_time) "
+                    "VALUES (%s,1,%s,1,NOW(3) - INTERVAL 1 MINUTE)", (vehicle, permit))
+        session = cur.lastrowid
+        cur.execute("INSERT INTO access_codes (vehicle_id, code_type, code_hmac, created_at, expires_at) "
+                    "VALUES (%s,'EXIT',UNHEX(SHA2(%s,256)),NOW(3),NOW(3) + INTERVAL 1 HOUR)",
+                    (vehicle, f'exit-{rnd}'))
+        code = cur.lastrowid
+        c.commit(); c.close()
+
+        def use_code(cur, i):
+            # what a naive exit would do without locking: stamp the code, close the session with it
+            cur.execute("UPDATE access_codes SET used_at=NOW(3) WHERE code_id=%s AND valid_flag=1", (code,))
+            if cur.rowcount != 1:
+                raise mysql.connector.Error(errno=0, msg='code already used')
+            cur.execute("UPDATE parking_sessions SET exit_time=NOW(3), exit_lane_id=%s, exit_code_id=%s "
+                        "WHERE session_id=%s AND exit_time IS NULL", (2 if i == 0 else 4, code, session))
+            if cur.rowcount != 1:
+                raise mysql.connector.Error(errno=0, msg='session already closed')
+        res = race(use_code)
+        used = scalar("SELECT COUNT(*) FROM parking_sessions WHERE exit_code_id=%s", (code,))
+        if res.count('ok') != 1 or used != 1:
+            f2 += 1; print('T2 FAIL', rnd, res, used)
+    print('T2 same EXIT code at two gates, 20 rounds:', 'PASS' if f2 == 0 else 'FAIL')
+    print('example loser:', res)
+
+
+if __name__ == '__main__':
+    main()

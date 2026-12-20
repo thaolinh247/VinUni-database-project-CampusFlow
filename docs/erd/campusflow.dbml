@@ -1,0 +1,323 @@
+// CampusFlow — generated from schema.sql (MySQL). Paste into https://dbdiagram.io
+Project campusflow {
+  database_type: 'MySQL'
+}
+
+Table person_types {
+  person_type_id tinyint [pk, increment]
+  name varchar(30) [not null, unique]
+}
+
+Table persons {
+  person_id int [pk, increment]
+  person_type_id tinyint [not null]
+  full_name varchar(100) [not null]
+  email varchar(255) [not null, unique]
+  phone_enc varbinary(255)
+  status "enum('ACTIVE','INACTIVE')" [not null]
+}
+
+Table app_users {
+  user_id int [pk, increment]
+  person_id int [not null]
+  username varchar(50) [not null, unique]
+  password_hash varchar(255) [not null]
+  role "enum('GUARD','OWNER','ADMIN','ANALYST')" [not null]
+  is_active tinyint(1) [not null]
+  indexes {
+    (person_id, role) [unique, name: 'uq_app_users_person_role']
+  }
+}
+
+Table vehicle_types {
+  vehicle_type_id tinyint [pk, increment]
+  name varchar(30) [not null, unique]
+}
+
+Table vehicles {
+  vehicle_id int [pk, increment]
+  vehicle_type_id tinyint [not null]
+  owner_person_id int
+  plate_hmac binary(32) [not null]
+  plate_enc varbinary(255) [not null]
+  plate_masked varchar(20) [not null]
+  status "enum('ACTIVE','RETIRED')" [not null]
+  active_plate binary(32) [unique, note: 'GENERATED: if((status = "ACTIVE"),plate_hmac,NULL)']
+  Note: '''A row never changes owner (trigger). Sale = RETIRED old row + new row. active_plate UNIQUE => one ACTIVE row per plate.'''
+}
+
+Table permits {
+  permit_id int [pk, increment]
+  vehicle_id int [not null]
+  valid_from datetime [not null]
+  valid_until datetime
+  status "enum('ACTIVE','SUSPENDED','REVOKED')" [not null]
+  indexes {
+    (permit_id, vehicle_id) [unique, name: 'uq_permits_id_vehicle']
+  }
+  Note: '''Holder = the vehicle owner (no person column). Only for vehicles with an owner. Non-revoked permits of one vehicle never overlap (triggers).
+
+CHECK:
+- ((valid_until is null) or (valid_until > valid_from))'''
+}
+
+Table cards {
+  card_id int [pk, increment]
+  person_id int [not null]
+  card_uid_hmac binary(32) [not null, unique]
+  status "enum('ACTIVE','SUSPENDED','REVOKED')" [not null]
+  issued_at datetime [not null]
+}
+
+Table access_codes {
+  code_id int [pk, increment]
+  vehicle_id int [not null]
+  code_type "enum('ENTRY','EXIT')" [not null]
+  code_hmac binary(32) [not null, unique]
+  created_at datetime(3) [not null]
+  expires_at datetime(3) [not null]
+  failed_attempts tinyint [not null]
+  used_at datetime(3)
+  revoked_at datetime(3)
+  valid_flag tinyint [note: 'GENERATED: if(((used_at is null) and (revoked_at is null)),1,NULL)']
+  indexes {
+    (code_id, vehicle_id) [unique, name: 'uq_access_codes_id_vehicle']
+    (vehicle_id, valid_flag) [unique, name: 'uq_access_codes_one_valid']
+  }
+  Note: '''valid_flag = 1 while unused and unrevoked. UNIQUE(vehicle_id, valid_flag) => at most one valid code per vehicle. Issuer = the vehicle owner (no issuer column); only for vehicles with an owner (trigger).
+
+CHECK:
+- (expires_at > created_at)
+- (failed_attempts between 0 and 5)
+- ((used_at is null) or (revoked_at is null))'''
+}
+
+Table gates {
+  gate_id smallint [pk, increment]
+  gate_name varchar(50) [not null, unique]
+  status "enum('ACTIVE','INACTIVE')" [not null]
+}
+
+Table gate_lanes {
+  lane_id smallint [pk, increment]
+  gate_id smallint [not null]
+  lane_name varchar(50) [not null]
+  direction "enum('IN','OUT')" [not null]
+  status "enum('ACTIVE','INACTIVE')" [not null]
+  indexes {
+    (gate_id, lane_name) [unique, name: 'uq_gate_lanes_name']
+  }
+}
+
+Table access_policies {
+  policy_id smallint [pk, increment]
+  person_type_id tinyint
+  vehicle_type_id tinyint
+  gate_id smallint
+  time_from time
+  time_to time
+  action "enum('ALLOW','DENY')" [not null]
+  priority smallint [not null]
+  max_dwell_minutes int
+  status "enum('ACTIVE','INACTIVE')" [not null]
+  Note: '''NULL person/vehicle type or gate = any. Both times NULL = all day; time_from > time_to crosses midnight. Only ACTIVE policies apply; a policy used by sessions cannot be edited (trigger).
+
+CHECK:
+- ((time_from is null) = (time_to is null))
+- (time_from <> time_to)
+- ((max_dwell_minutes is null) or ((action = 'ALLOW') and (max_dwell_minutes > 0)))'''
+}
+
+Table guest_passes {
+  guest_pass_id int [pk, increment]
+  vehicle_id int [not null]
+  person_type_id tinyint [not null]
+  issued_by int [not null]
+  visitor_name varchar(100) [not null]
+  visitor_phone_enc varbinary(255)
+  issued_at datetime(3) [not null]
+  valid_until datetime(3) [not null]
+  status "enum('ACTIVE','REVOKED')" [not null]
+  indexes {
+    (guest_pass_id, vehicle_id) [unique, name: 'uq_guest_passes_id_vehicle']
+  }
+  Note: '''Only for vehicles without an owner; recognised by plate. Single-use (UNIQUE on parking_sessions.guest_pass_id).
+
+CHECK:
+- (valid_until > issued_at)'''
+}
+
+Table blacklist {
+  blacklist_id int [pk, increment]
+  vehicle_id int [not null]
+  reason varchar(255) [not null]
+  valid_from datetime [not null]
+  valid_until datetime
+  Note: '''CHECK:
+- ((valid_until is null) or (valid_until > valid_from))'''
+}
+
+Table parking_sessions {
+  session_id bigint [pk, increment]
+  vehicle_id int [not null]
+  permit_id int
+  guest_pass_id int [unique]
+  entry_card_id int
+  entry_code_id int [unique]
+  exit_code_id int [unique]
+  entry_lane_id smallint [not null]
+  exit_lane_id smallint
+  policy_id smallint
+  applied_person_type_id tinyint [not null]
+  applied_max_dwell_minutes int
+  entry_time datetime(3) [not null]
+  exit_time datetime(3)
+  open_flag tinyint [note: 'GENERATED: if((exit_time is null),1,NULL)']
+  indexes {
+    (session_id, vehicle_id) [unique, name: 'uq_sessions_id_vehicle']
+    (vehicle_id, open_flag) [unique, name: 'uq_sessions_one_open']
+  }
+  Note: '''One visit. open_flag = 1 while open => one open session per vehicle. Exactly one of permit / guest pass. applied_person_type_id and applied_max_dwell_minutes = values captured at entry.
+
+CHECK:
+- ((permit_id is null) <> (guest_pass_id is null))
+- ((exit_time is null) or (exit_time >= entry_time))
+- ((exit_lane_id is null) = (exit_time is null))
+- ((entry_card_id is null) or (entry_code_id is null))
+- ((exit_code_id is null) or (exit_time is not null))
+- ((entry_code_id is null) or (exit_code_id is null) or (entry_code_id <> exit_code_id))
+- ((applied_max_dwell_minutes is null) or ((policy_id is not null) and (applied_max_dwell_minutes > 0)))
+- ((guest_pass_id is null) or ((entry_card_id is null) and (entry_code_id is null) and (exit_code_id is null)))'''
+}
+
+Table gate_events {
+  event_id bigint [pk, increment]
+  request_id varchar(64) [not null, unique]
+  lane_id smallint [not null]
+  vehicle_id int
+  session_id bigint
+  card_id int
+  code_id int
+  presented_code_id int
+  guest_pass_id int
+  guard_user_id int
+  direction "enum('IN','OUT')" [not null]
+  result "enum('ACCEPTED','REJECTED')" [not null]
+  reject_reason varchar(40)
+  override_reason varchar(255)
+  event_time datetime(3) [not null]
+  accepted_session_id bigint [note: 'GENERATED: if((result = "ACCEPTED"),session_id,NULL)']
+  indexes {
+    (accepted_session_id, direction) [unique, name: 'uq_gate_events_accepted_once']
+    (event_id, session_id) [unique, name: 'uq_gate_events_id_session']
+  }
+  Note: '''Every gate request, accepted or rejected. Append-only. presented_code_id = code scanned; code_id = same code only if it belongs to the vehicle. guard_user_id = guard who made an override.
+
+CHECK:
+- ((code_id is null) or ((presented_code_id is not null) and (code_id = presented_code_id)))
+- ((vehicle_id is not null) or ((session_id is null) and (code_id is null) and (guest_pass_id is null)))
+- ((guard_user_id is null) = (override_reason is null))
+- ((result = 'REJECTED') = (reject_reason is not null))'''
+}
+
+Table alerts {
+  alert_id bigint [pk, increment]
+  session_id bigint
+  event_id bigint
+  alert_type "enum('DUPLICATE_ENTRY','EXIT_WITHOUT_SESSION','OVERSTAY','EXPIRED_PASS','CODE_LOCKED','BLACKLIST_HIT','MANUAL_OVERRIDE')" [not null]
+  created_at datetime(3) [not null]
+  resolved_at datetime(3)
+  resolved_by int
+  dedupe_session_id bigint [note: 'GENERATED: if((alert_type = "MANUAL_OVERRIDE"),NULL,session_id)']
+  indexes {
+    (dedupe_session_id, alert_type) [unique, name: 'uq_alerts_once_per_session']
+  }
+  Note: '''One alert per session per type, except MANUAL_OVERRIDE (dedupe_session_id).
+
+CHECK:
+- ((session_id is not null) or (event_id is not null))
+- ((resolved_at is null) = (resolved_by is null))
+- ((resolved_at is null) or (resolved_at >= created_at))'''
+}
+
+Table audit_logs {
+  audit_id bigint [pk, increment]
+  changed_by int [not null]
+  table_name varchar(64) [not null]
+  record_id bigint [not null]
+  action "enum('INSERT','UPDATE','DELETE')" [not null]
+  old_value json
+  new_value json
+  changed_at datetime(3) [not null]
+  Note: '''CHECK:
+- ((old_value is not null) or (new_value is not null))'''
+}
+
+Ref fk_access_codes_vehicle: access_codes.vehicle_id > vehicles.vehicle_id
+Ref fk_policies_gate: access_policies.gate_id > gates.gate_id
+Ref fk_policies_person_type: access_policies.person_type_id > person_types.person_type_id
+Ref fk_policies_vehicle_type: access_policies.vehicle_type_id > vehicle_types.vehicle_type_id
+Ref fk_alerts_event: alerts.event_id > gate_events.event_id
+Ref fk_alerts_event_session: alerts.(event_id, session_id) > gate_events.(event_id, session_id)
+Ref fk_alerts_resolver: alerts.resolved_by > app_users.user_id
+Ref fk_alerts_session: alerts.session_id > parking_sessions.session_id
+Ref fk_app_users_person: app_users.person_id > persons.person_id
+Ref fk_audit_user: audit_logs.changed_by > app_users.user_id
+Ref fk_blacklist_vehicle: blacklist.vehicle_id > vehicles.vehicle_id
+Ref fk_cards_person: cards.person_id > persons.person_id
+Ref fk_events_card: gate_events.card_id > cards.card_id
+Ref fk_events_code: gate_events.(code_id, vehicle_id) > access_codes.(code_id, vehicle_id)
+Ref fk_events_guard: gate_events.guard_user_id > app_users.user_id
+Ref fk_events_guest_pass: gate_events.(guest_pass_id, vehicle_id) > guest_passes.(guest_pass_id, vehicle_id)
+Ref fk_events_lane: gate_events.lane_id > gate_lanes.lane_id
+Ref fk_events_presented_code: gate_events.presented_code_id > access_codes.code_id
+Ref fk_events_session: gate_events.(session_id, vehicle_id) > parking_sessions.(session_id, vehicle_id)
+Ref fk_events_vehicle: gate_events.vehicle_id > vehicles.vehicle_id
+Ref fk_gate_lanes_gate: gate_lanes.gate_id > gates.gate_id
+Ref fk_guest_passes_issuer: guest_passes.issued_by > app_users.user_id
+Ref fk_guest_passes_person_type: guest_passes.person_type_id > person_types.person_type_id
+Ref fk_guest_passes_vehicle: guest_passes.vehicle_id > vehicles.vehicle_id
+Ref fk_sessions_entry_card: parking_sessions.entry_card_id > cards.card_id
+Ref fk_sessions_entry_code: parking_sessions.(entry_code_id, vehicle_id) > access_codes.(code_id, vehicle_id)
+Ref fk_sessions_entry_lane: parking_sessions.entry_lane_id > gate_lanes.lane_id
+Ref fk_sessions_exit_code: parking_sessions.(exit_code_id, vehicle_id) > access_codes.(code_id, vehicle_id)
+Ref fk_sessions_exit_lane: parking_sessions.exit_lane_id > gate_lanes.lane_id
+Ref fk_sessions_guest_pass: parking_sessions.(guest_pass_id, vehicle_id) > guest_passes.(guest_pass_id, vehicle_id)
+Ref fk_sessions_permit: parking_sessions.(permit_id, vehicle_id) > permits.(permit_id, vehicle_id)
+Ref fk_sessions_person_type: parking_sessions.applied_person_type_id > person_types.person_type_id
+Ref fk_sessions_policy: parking_sessions.policy_id > access_policies.policy_id
+Ref fk_sessions_vehicle: parking_sessions.vehicle_id > vehicles.vehicle_id
+Ref fk_permits_vehicle: permits.vehicle_id > vehicles.vehicle_id
+Ref fk_persons_type: persons.person_type_id > person_types.person_type_id
+Ref fk_vehicles_owner: vehicles.owner_person_id > persons.person_id
+Ref fk_vehicles_type: vehicles.vehicle_type_id > vehicle_types.vehicle_type_id
+
+TableGroup People_and_accounts [color: #3498DB] {
+  person_types
+  persons
+  app_users
+}
+TableGroup Vehicles_and_credentials [color: #27AE60] {
+  vehicle_types
+  vehicles
+  permits
+  cards
+  access_codes
+}
+TableGroup Gates_and_policies [color: #8E44AD] {
+  gates
+  gate_lanes
+  access_policies
+}
+TableGroup Guests_and_restrictions [color: #E67E22] {
+  guest_passes
+  blacklist
+}
+TableGroup Gate_activity [color: #C0392B] {
+  parking_sessions
+  gate_events
+}
+TableGroup Monitoring [color: #7F8C8D] {
+  alerts
+  audit_logs
+}
