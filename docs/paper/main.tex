@@ -20,7 +20,7 @@
 \newcommand{\passthrough}[1]{#1}
 \usepackage[hidelinks]{hyperref}
 
-\graphicspath{{../erd/}}
+\graphicspath{{../erd/figures/}}
 \captionsetup{font=small,labelfont=bf}
 \renewcommand{\arraystretch}{1.25}
 \newcolumntype{L}{>{\raggedright\arraybackslash}X}
@@ -111,8 +111,8 @@ The following invariants must hold at all times, including under concurrent requ
 The conceptual model contains 17 entity types and 37 relationship types in six groups (Table~\ref{tab:entities}). The parking session is the central entity: it links a vehicle, the credential that authorized it, and the lanes through which it entered and left (Figure~\ref{fig:erd}).
 
 \begin{figure}[htbp]\centering
-\includegraphics[width=\textwidth]{campusflow_physical_erd.png}
-\caption{Physical entity-relationship diagram of CampusFlow (17 relations). The column \texttt{gate\_\allowbreak{}events.\allowbreak{}request\_\allowbreak{}fingerprint} (BINARY(32), Section~\ref{sec:idem}) was added after this diagram was exported and is not shown.}\label{fig:erd}
+\includegraphics{erd_overview.pdf}
+\caption{Entity-relationship overview of CampusFlow: all 17 relations and the 25 main relationships, in crow's foot notation. Appendix~\ref{sec:erddetail} shows all 37 relationships and every attribute.}\label{fig:erd}
 \end{figure}
 
 \begin{table}[htbp]\centering\small
@@ -480,5 +480,30 @@ Le Hai Ngoc & Web Developer & Flask backend, role-based login, management and ow
 \bottomrule
 \end{tabular}
 \end{table}
+
+\appendix
+\section{Detailed Entity-Relationship Diagrams}\label{sec:erddetail}
+
+Figures~\ref{fig:erdpeople}--\ref{fig:erdmon} show every attribute and all 37 relationship types. A dashed box stands for a relation whose attributes are drawn elsewhere. A question mark after a type marks a nullable column, and the values of enumerated types are omitted. A composite foreign key is drawn as one line at its identifying column, and the two foreign keys from \texttt{alerts} to \texttt{gate\_events} are drawn as one relationship.
+
+\begin{figure}[htbp]\centering
+\includegraphics{erd_people_vehicles.pdf}
+\caption{People, accounts, cards and vehicles.}\label{fig:erdpeople}
+\end{figure}
+
+\begin{figure}[htbp]\centering
+\includegraphics{erd_credentials.pdf}
+\caption{Permits, access codes, guest passes and blacklist.}\label{fig:erdcred}
+\end{figure}
+
+\begin{figure}[htbp]\centering
+\includegraphics{erd_gates_sessions.pdf}
+\caption{Gates, lanes and access policies (top) and parking sessions (bottom).}\label{fig:erdsess}
+\end{figure}
+
+\begin{figure}[htbp]\centering
+\includegraphics{erd_monitoring.pdf}
+\caption{Gate events, alerts and audit log.}\label{fig:erdmon}
+\end{figure}
 
 \end{document}
