@@ -7,7 +7,9 @@
 -- Conventions
 --   * Raw plates, card UIDs, access codes and phone numbers are NEVER stored.
 --     *_hmac  = keyed HMAC-SHA256 (32 bytes) computed in the app layer, used for lookup
---     *_enc   = ciphertext produced in the app layer
+--     *_enc   = ciphertext produced in the app layer: AES-256-GCM with a fresh random
+--               12-byte nonce per value, stored as nonce || ciphertext || tag
+--               (randomized, so equal plates give different ciphertexts; lookup uses *_hmac)
 --   * All times are stored as local campus time (Asia/Ho_Chi_Minh, UTC+07:00).
 --   * Statuses hold only states that cannot be derived (no EXPIRED / USED).
 --   * Performance indexes beyond PK / UNIQUE / FK go in indexes.sql
