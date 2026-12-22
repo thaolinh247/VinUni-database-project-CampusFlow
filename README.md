@@ -8,7 +8,7 @@ COMP3030 – Database and Database Systems · Final Group Project · Fall 2026
 
 ## 📄 Brief Description
 
-VinUniversity currently operates two vehicle gates, and more gates may be opened in the future. Based on our observation (to be confirmed with campus security), a vehicle has to exit through the same gate it entered, so that nobody can take another person's vehicle. We believe the rule exists because the gates do not share data. It is inconvenient for drivers and gives no support for lending a vehicle to someone else.
+VinUniversity currently operates two vehicle gates, and more gates may be opened in the future. Campus security confirmed that a vehicle has to exit through the same gate it entered, so that nobody can take another person's vehicle. We believe the rule exists because the gates do not share data. It is inconvenient for drivers and gives no support for lending a vehicle to someone else.
 
 **CampusFlow** replaces this gate-bound control with **one centralized MySQL database shared by every gate**. Access control moves from the *gate* to the *data*: anyone with a valid authorization can take the vehicle out, through any gate.
 
@@ -218,7 +218,8 @@ After changing `schema.sql`, regenerate the docs:
 python3 sql/schema_doc.py   # schema section of docs/ERD_schema.md
 python3 sql/to_dbml.py      # docs/erd/campusflow.dbml
 # report figures (pip install pymupdf)
-cd docs/erd/figures && python3 erd_overview.py ../campusflow.dbml . && python3 erd_details.py ../campusflow.dbml .
+(cd docs/erd/figures && python3 erd_overview.py ../campusflow.dbml . && python3 erd_details.py ../campusflow.dbml .)
+(cd docs/paper && python3 make_ddl.py)   # DDL appendix of the design document
 ```
 
 ---

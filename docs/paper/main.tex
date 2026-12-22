@@ -52,9 +52,9 @@
 
 \section{Overview}
 
-CampusFlow is a vehicle access management system for the gates of VinUniversity. The university operates two vehicle gates, and more may be added. Each gate currently keeps its own records, so a vehicle must exit through the gate it entered. CampusFlow replaces these records with one MySQL database shared by every gate. Authorization is attached to the vehicle and its current parking session, not to a gate. A vehicle can therefore exit through any active gate with a valid credential: the owner's card, a short-lived QR access code created by the owner for another driver, or a temporary pass issued by a guard.
+CampusFlow is a vehicle access management system for the gates of VinUniversity. The university operates two vehicle gates, and more may be added. Campus security confirmed that a vehicle must currently exit through the gate it entered; the gates do not share data. CampusFlow introduces one MySQL database shared by every gate. Authorization is attached to the vehicle and its current parking session, not to a gate. A vehicle can therefore exit through any active gate with a valid credential: the owner's card, a short-lived QR access code created by the owner for another driver, or a temporary pass issued by a guard.
 
-Parking slot allocation is out of scope, as the university does not limit parking capacity. Camera and card-reader hardware is not integrated; a gate simulator calls the same stored procedures a real gate would. The target platform is MySQL 8.4 LTS with a Python Flask web application.
+Parking slot allocation is out of scope, as the university does not limit parking capacity. Camera and card-reader hardware is not integrated; a gate simulator calls the same stored procedures a real gate would. The target platform is MySQL 8.4 LTS with a Python Flask web application. All scripts, including the full DDL, procedures, triggers and tests, are available at \url{https://github.com/thaolinh247/VinUni-database-project-CampusFlow}.
 
 \section{Requirements Analysis}
 
@@ -265,7 +265,7 @@ I7: EXIT code bound to its session & Closing a session revokes the vehicle's out
 
 Rules that span several tuples or relations are enforced by triggers. These prevent a change of vehicle owner, forbid permits and codes for ownerless vehicles, prevent overlapping non-revoked permits for one vehicle, and freeze any access policy already applied to a session.
 
-Figure~\ref{fig:ddl} shows the approach in the session relation.
+Figure~\ref{fig:ddl} shows the approach in the session relation. Appendix~\ref{sec:ddl} lists the CREATE TABLE statements of all 17 relations.
 
 \begin{figure}[htbp]
 \begin{verbatim}
@@ -463,11 +463,12 @@ Encryption & Keys, normalization, digests, tampering, key rotation & 12 \\
 
 \textbf{Limits.} These results are evidence, not proof: untested combinations may still deadlock. Query performance at scale is not yet evaluated.
 
+\clearpage
 \section{Task Division}
 
 Table~\ref{tab:tasks} gives each member's responsibilities. The schema, stored procedures, security layer, encryption and connection modules and gate simulator are complete, within the limits noted at the end of Section~\ref{sec:security}. The following work remains before the final submission: scheduled events that revoke expired codes and detect overstays and expired passes (FR13); analytical reports on top of the analyst views (FR14, FR15); bounded retry on deadlocks and lock-wait timeouts in the application layer; index selection with EXPLAIN ANALYZE at 10,000 and 100,000 gate events; and the Flask web application, including login, management pages, owner pages and the dashboard.
 
-\begin{table}[htbp]\centering\small
+\begin{table}[!htbp]\centering\small
 \caption{Task division.}\label{tab:tasks}
 \begin{tabular}{@{}>{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.20}}>{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.14}}>{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.66}}@{}}
 \toprule
@@ -481,6 +482,7 @@ Le Hai Ngoc & Web Developer & Flask backend, role-based login, management and ow
 \end{tabular}
 \end{table}
 
+\clearpage
 \appendix
 \section{Detailed Entity-Relationship Diagrams}\label{sec:erddetail}
 
@@ -505,5 +507,12 @@ Figures~\ref{fig:erdpeople}--\ref{fig:erdmon} show every attribute and all 37 re
 \includegraphics{erd_monitoring.pdf}
 \caption{Gate events, alerts and audit log.}\label{fig:erdmon}
 \end{figure}
+
+\clearpage
+\section{Table Definitions}\label{sec:ddl}
+
+The statements below create all 17 relations with their keys, checks and generated columns. They are taken from \texttt{sql/schema.sql} with comments removed. Triggers, views, procedures and privileges are in the \texttt{sql} folder of the repository (\url{https://github.com/thaolinh247/VinUni-database-project-CampusFlow}).
+
+\lstinputlisting[basicstyle=\ttfamily\scriptsize,frame=none,aboveskip=6pt]{ddl_tables.sql}
 
 \end{document}
