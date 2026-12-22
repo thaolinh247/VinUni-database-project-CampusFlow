@@ -1,4 +1,4 @@
-"""Procedure-level concurrency tests for CampusFlow (docs/test_plan.md C1-C11, C13, R27).
+"""Procedure-level concurrency tests for CampusFlow (docs/test_plan.md C1-C11, C13, C14, R27).
 
 Threads with their own connections are released at the same instant (threading.Barrier)
 and call the real procedures, like gates and browser tabs would. Each scenario runs
@@ -308,6 +308,20 @@ def _(c):
     inside = q1(c, "SELECT COUNT(*) FROM parking_sessions WHERE vehicle_id IN (%s,%s)", (a.vehicle, b.vehicle))
     if inside != 1: return f'sessions {inside}'
 
+
+
+@scenario('C14 sp_transfer_vehicle and sp_register_vehicle for the same plate at the same instant')
+def _(c):
+    r, buyer, other = registered(c), person(c), person(c)
+    seller_admin, reg_admin = admin(c), admin(c)
+    sale, reg = race(
+        lambda k: call(k, 'sp_transfer_vehicle', seller_admin, r.vehicle, buyer, None),
+        lambda k: call(k, 'sp_register_vehicle', reg_admin, other, MOTORCYCLE, r.plate, b'\x00', '00X-***00', None))
+    if errors([sale, reg]): return f'errors {errors([sale, reg])}'
+    if sale[0] == 'refused': return f'sale refused: {sale}'
+    if reg[0] != 'refused' or 'already ACTIVE' not in reg[1]: return f'registration not refused: {reg}'
+    rows = q(c, "SELECT owner_person_id FROM vehicles WHERE plate_hmac = %s AND status = 'ACTIVE'", (r.plate,))
+    if rows != [(buyer,)]: return f'ACTIVE rows {rows}'
 
 print(f'{len(failures)} failed')
 sys.exit(1 if failures else 0)
