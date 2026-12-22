@@ -101,9 +101,14 @@ Diagrams: `docs/erd/campusflow_physical_erd.png` (physical ERD), `docs/erd/campu
 
 ## Normalization and justified redundancy
 
-The schema is in 3NF except for the controlled redundancy listed below. Each case is either needed when the other source is missing (NULL), a historical snapshot, or data the database cannot derive itself, and each is kept consistent by a constraint. Being derivable is not by itself a 3NF violation: e.g. `gate_events.vehicle_id` is not determined by `session_id` in rejected events, where there is no session.
+Analysis details (candidate keys, FDs and normal form of every relation): design document, Section 4.
 
-| Attribute | Derivable from | Why it is kept | Kept consistent by |
+- Generated columns (`open_flag`, `valid_flag`, `active_plate`, `accepted_session_id`, `dedupe_session_id`) are excluded: the DBMS computes them from the same tuple. Nullable UNIQUE columns are not candidate keys.
+- **Classical FDs** (determinant never NULL): 15 relations are in BCNF. `vehicles` (plate_hmac → plate_masked) and `access_codes` (created_at → expires_at, lifetime fixed at 1 hour) are in 2NF but not 3NF.
+- **Conditional dependencies on nullable references** are reported separately: for each non-null subset we check whether the determinant is unique there. `guest_pass_id`, `entry_code_id`, `exit_code_id` are UNIQUE in `parking_sessions`, so they cause no repetition; `permit_id → vehicle_id` does repeat (many sessions per permit), as do `session_id / code_id / guest_pass_id → vehicle_id` in `gate_events`.
+- The table below separates **redundant values** from **historical facts** (`applied_person_type_id` of a permit session) and **independent references** (`gate_events.presented_code_id`, `alerts.session_id` of an alert with no event). Assurance differs: composite FKs and CHECKs are enforced by the DBMS; snapshots are written by procedures; `plate_masked` is written by the application and not checked by the database.
+
+| Attribute | Determined by / records | Why it is kept | Kept consistent by |
 |---|---|---|---|
 | `parking_sessions.vehicle_id` | permit / guest pass | UNIQUE(vehicle_id, open_flag) for one open session; lock the vehicle row first; target of composite FKs | composite FKs (permit, pass, codes, vehicle) |
 | `parking_sessions.applied_max_dwell_minutes` | policy at entry | historical snapshot: later policy edits must not change OVERSTAY for old sessions | CHECK (needs policy_id, > 0) |
@@ -112,7 +117,7 @@ The schema is in 3NF except for the controlled redundancy listed below. Each cas
 | `gate_events.vehicle_id` | session, code, pass | rejected events have no session; the plate is still logged | composite FKs + `ck_events_vehicle_known` |
 | `gate_events.presented_code_id` vs `code_id` | each other when both set | a mismatched code is still traceable while code_id stays DB-checked against the vehicle | `ck_events_code_presented` |
 | `alerts.session_id` with `event_id` | event's session | OVERSTAY / EXPIRED_PASS have a session but no event; CODE_LOCKED etc. have an event; dedupe needs session_id | composite FK (event_id, session_id) |
-| `vehicles.plate_masked` | plate (via plate_enc) | the decryption key is outside the DB, so the DB cannot build the masked plate; guards need it without the key | written once by the app with the other plate columns |
+| `vehicles.plate_masked` | plate_hmac (same plate on RETIRED rows) | the decryption key is outside the DB, so the DB cannot build the masked plate; guards need it without the key | written once by the app with the other plate columns |
 
 Removed because they were transitive dependencies with no such reason:
 - `parking_sessions.person_id` (card holder = entry_card_id → cards.person_id).

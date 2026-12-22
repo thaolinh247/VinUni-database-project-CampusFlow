@@ -74,7 +74,7 @@ The campus already uses license plate recognition (LPR) cameras. This project do
   - Prepared statements to prevent SQL injection.
   - Website passwords hashed with bcrypt in the application layer; the database stores only the hash.
   - Access codes stored as a keyed HMAC computed in the application layer.
-  - License plates and card UIDs stored as keyed HMAC (for lookup), and plates additionally as an encrypted value and a masked value, never as raw text. Keys are kept outside the database and the repository.
+  - License plates and card UIDs stored as keyed HMAC (for lookup), and plates additionally as an encrypted value (AES-256-GCM, random nonce per value) and a masked value, never as raw text. The HMAC key and the encryption key are separate. Keys are kept outside the database and the repository.
 - **Auditability:** every gate request is logged in `gate_events`, including rejected ones (with a fixed list of reject reasons). Logs are append-only and protected by triggers, and administrative changes are recorded in `audit_logs`.
 - **Performance:** indexes chosen from the query workload and measured with `EXPLAIN` / `EXPLAIN ANALYZE` before and after, at 10k and 100k gate events (1M as a stretch goal).
 - **Scalability:** supports N gates with N lanes each; a new gate or lane needs no schema change.
@@ -205,7 +205,7 @@ python3 sql/to_dbml.py      # docs/erd/campusflow.dbml
 
 | Member | Role | Responsibilities |
 |---|---|---|
-| Nguyen Minh Quyen | Team Lead & Database Architect | Requirements, ERD, normalization, DDL, entry/exit stored procedures |
+| Nguyen Minh Quyen | Database Architect | Requirements, ERD, normalization, DDL, entry/exit stored procedures |
 | Huynh Le Hoang Ngoc | Security & Testing | MySQL roles and grants, hashing and encryption, triggers, gate simulator, integrity and concurrency tests |
 | Pham Thao Linh | Analytics & Performance | Synthetic data, views, window-function reports, indexing, `EXPLAIN` benchmarks |
 | Le Hai Ngoc | Web Developer | Flask backend, role-based login, CRUD pages, owner pages, dashboard |
