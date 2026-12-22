@@ -8,6 +8,7 @@ procedure-level versions of these tests belong with sp_entry / sp_exit.
 Run on a fresh database: schema.sql + seed_minimal.sql, then
   python3 test_concurrency_db.py
 """
+import sys
 import threading
 import mysql.connector
 
@@ -45,13 +46,20 @@ def race(work, n=2):
             work(c.cursor(), i)
             c.commit(); results[i] = 'ok'
         except mysql.connector.Error as e:
-            c.rollback(); results[i] = f'{e.errno} {e.msg[:70]}'
+            c.rollback(); results[i] = f'{e.errno} {e.msg}'
         finally:
             c.close()
 
     ts = [threading.Thread(target=run, args=(i,)) for i in range(n)]
     [t.start() for t in ts]; [t.join() for t in ts]
     return results
+
+
+def lost_as_expected(results, reason):
+    """Exactly one winner, and every loser lost for the expected reason. A deadlock (1213), a lock
+    timeout (1205), a lost connection or any other error is a failure."""
+    losers = [r for r in results if r != 'ok']
+    return len(losers) == len(results) - 1 and all(reason in r for r in losers)
 
 
 def scalar(sql, args=()):
@@ -68,7 +76,7 @@ def main():
             "INSERT INTO parking_sessions (vehicle_id, applied_person_type_id, permit_id, entry_lane_id, entry_time) "
             "VALUES (%s,1,%s,%s,NOW(3))", (vehicle, permit, 1 if i == 0 else 3)))
         opened = scalar("SELECT COUNT(*) FROM parking_sessions WHERE vehicle_id=%s AND exit_time IS NULL", (vehicle,))
-        if res.count('ok') != 1 or opened != 1:
+        if not lost_as_expected(res, 'uq_sessions_one_open') or opened != 1:
             failures += 1; print('T1 FAIL', rnd, res, opened)
         # close it for the next round
         c = conn(); cur = c.cursor()
@@ -101,10 +109,11 @@ def main():
                 raise mysql.connector.Error(errno=0, msg='session already closed')
         res = race(use_code)
         used = scalar("SELECT COUNT(*) FROM parking_sessions WHERE exit_code_id=%s", (code,))
-        if res.count('ok') != 1 or used != 1:
+        if not lost_as_expected(res, 'code already used') or used != 1:
             f2 += 1; print('T2 FAIL', rnd, res, used)
     print('T2 same EXIT code at two gates, 20 rounds:', 'PASS' if f2 == 0 else 'FAIL')
     print('example loser:', res)
+    sys.exit(1 if failures or f2 else 0)
 
 
 if __name__ == '__main__':

@@ -1,3 +1,11 @@
+"""Runs a file of SQL statements and checks each one (used for test_constraints.sql).
+
+A statement must succeed, unless it carries a comment
+    -- EXPECT FAIL <errno> <name>: <description>
+Then it must fail with that MySQL error number and <name> in the message: a constraint name, a
+column, or a quoted trigger message. A statement that fails for another reason (a typo, a
+missing privilege, another constraint) is a FAIL. Exit code 1 if any check fails.
+"""
 import re, sys, mysql.connector
 import os as _os, sys as _sys
 _sys.path.insert(0, _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), 'app'))
@@ -15,6 +23,9 @@ for line in src.splitlines():
 bad = 0
 for s in stmts:
     expect_fail = 'EXPECT FAIL' in s
+    tag = re.search(r'EXPECT FAIL (\d+) (?:"([^"]+)"|(\w+)): (.*)', s)
+    if expect_fail and not tag:
+        sys.exit('EXPECT FAIL without "<errno> <name>:" in: ' + s)
     sql = re.sub(r'--.*$', '', s, flags=re.M).strip().rstrip(';')
     try:
         cur.execute(sql)
@@ -22,9 +33,11 @@ for s in stmts:
         ok = not expect_fail
         msg = 'succeeded' + (f' {rows}' if rows else '')
     except mysql.connector.Error as e:
-        ok = expect_fail; msg = f'error {e.errno}: {e.msg}'
+        ok = expect_fail and e.errno == int(tag[1]) and (tag[2] or tag[3]) in e.msg
+        msg = f'error {e.errno}: {e.msg}'
+        if expect_fail and not ok: msg = f'expected {tag[1]} {tag[2] or tag[3]}, got {msg}'
     if not ok: bad += 1
     first = ' '.join(sql.split())[:80]
-    tag = re.search(r'EXPECT FAIL: (.*)', s)
-    print(('PASS' if ok else 'FAIL'), '|', (tag.group(1) if tag else first), '|', msg[:110])
+    print(('PASS' if ok else 'FAIL'), '|', (tag[4] if tag else first), '|', msg if not ok else msg[:110])
 print('FAILED CHECKS:', bad)
+sys.exit(1 if bad else 0)

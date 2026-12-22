@@ -618,6 +618,21 @@ def _(c):
     gate(c, entry, MAIN_IN, None, card=r3.card, want='REJECTED', reason='UNKNOWN_VEHICLE')
 
 
+@test('R23b owner INACTIVE: QR code and override refused at entry; a vehicle on campus can still leave')
+def _(c):
+    g = guard(c)
+    r = registered(c)
+    _, tok = new_code(c, r, 'ENTRY')
+    ex(c, "UPDATE persons SET status='INACTIVE' WHERE person_id=%s", (r.person,))
+    gate(c, entry, MAIN_IN, r.plate, code=tok, want='REJECTED', reason='OWNER_INACTIVE')
+    gate(c, override_entry, MAIN_IN, r.plate, g, want='REJECTED', reason='OWNER_INACTIVE')
+    ex(c, "UPDATE persons SET status='ACTIVE' WHERE person_id=%s", (r.person,))
+    gate(c, entry, MAIN_IN, r.plate, code=tok, want='ACCEPTED')      # the refusals did not use the code up
+    _, out = new_code(c, r, 'EXIT')
+    ex(c, "UPDATE persons SET status='INACTIVE' WHERE person_id=%s", (r.person,))
+    gate(c, exit_, MAIN_OUT, r.plate, code=out, want='ACCEPTED')
+
+
 @test('R24 guard tries to issue a guest pass for a banned plate')
 def _(c):
     g = guard(c)
@@ -798,6 +813,30 @@ def _(c):
            [(5, None)], f'code {code_id} locked')
     eq(q1(c, "SELECT COUNT(*) FROM alerts WHERE session_id=%s AND alert_type='CODE_LOCKED'", (sid,)), 2,
        'one CODE_LOCKED per locked code')
+
+
+@test('X2 time = arrival of the request: an exit that arrived before the entry committed ends at entry_time')
+def _(c):
+    r = registered(c)
+    late, early = connect('2026-12-21 10:00:01'), connect('2026-12-21 10:00:00')
+    _, _, sid, _ = gate(late, entry, MAIN_IN, r.plate, card=r.card, want='ACCEPTED')
+    gate(early, exit_, MAIN_OUT, r.plate, card=r.card, want='ACCEPTED')
+    eq(q1(c, "SELECT exit_time = entry_time FROM parking_sessions WHERE session_id=%s", (sid,)), 1, 'zero-length session')
+    late.close(); early.close()
+
+
+@test('X3 overstay starts right after the limit (30:00 no, 30:01 yes), same rule in both views')
+def _(c):
+    g, plate = guard(c), H(uid('plate'))
+    guest_pass(c, g, plate, ptype=DELIVERY)
+    _, _, sid, _ = gate(c, entry, MAIN_IN, plate, want='ACCEPTED')
+    for t, want in (('10:30:00', 0), ('10:30:01', 1)):
+        set_now(c, '2026-12-21 ' + t)
+        eq(q1(c, "SELECT overstaying FROM v_guard_open_sessions WHERE session_id=%s", (sid,)), want, f'guard view {t}')
+        eq(q1(c, "SELECT overstayed FROM v_an_sessions WHERE session_id=%s", (sid,)), want, f'analyst view {t}')
+    gate(c, exit_, MAIN_OUT, plate, want='ACCEPTED')                 # at 30:01
+    set_now(c, '2026-12-21 12:00:00')
+    eq(q1(c, "SELECT overstayed FROM v_an_sessions WHERE session_id=%s", (sid,)), 1, 'closed session')
 
 
 # =====================================================================

@@ -25,7 +25,11 @@
 --   * Every writer: COMMIT any caller transaction, READ COMMITTED, one transaction.
 --     Lock order: vehicle row -> session -> code / permit / pass (same as scheduled events).
 --     The vehicle row is always locked by PRIMARY KEY (see sp_lock_vehicle_by_plate).
---   * Time = NOW(3), read once per call. Tests move the clock with SET TIMESTAMP.
+--     The caller must have no pending writes on the connection: they would be committed here.
+--     Work that must be atomic belongs in one procedure, not in several calls.
+--   * Time = NOW(3), read once per call. NOW() is fixed when the CALL starts, so validity is
+--     judged at the moment the request arrived, not when the vehicle lock was obtained.
+--     Tests move the clock with SET TIMESTAMP.
 --   * HMACs are computed by the app; no raw plate / card UID / code reaches the DB.
 --   * Every procedure with a user parameter also requires it to equal @app_user_id, which
 --     the backend sets on the connection for the logged-in user (fn_is_app_actor).
@@ -141,9 +145,9 @@ END//
 -- ---------------------------------------------------------------------
 -- Entry (shared by sp_entry and sp_guard_override_entry)
 -- Check order: lane direction -> gate / lane ACTIVE -> blacklist (by plate, all rows)
---   -> vehicle known -> no open session -> credential -> permit -> access policy.
--- Override replaces only the credential check: blacklist, permit, open session and
--- policy still apply (decision §9.12: blacklisted vehicles cannot be overridden).
+--   -> vehicle known -> no open session -> credential -> owner ACTIVE -> permit -> policy.
+-- Override replaces only the credential check: blacklist, owner status, permit, open
+-- session and policy still apply (decision §9.12: blacklisted vehicles cannot be overridden).
 -- ---------------------------------------------------------------------
 CREATE PROCEDURE sp_gate_entry_core(
   IN  p_request_id      VARCHAR(64),
@@ -174,6 +178,7 @@ BEGIN
   DECLARE v_pass_id INT UNSIGNED DEFAULT NULL;
   DECLARE v_pass_type TINYINT UNSIGNED;
   DECLARE v_permit_id INT UNSIGNED DEFAULT NULL;
+  DECLARE v_owner_status VARCHAR(10) DEFAULT NULL;
   DECLARE v_ptype TINYINT UNSIGNED DEFAULT NULL;
   DECLARE v_policy_id SMALLINT UNSIGNED DEFAULT NULL;
   DECLARE v_policy_action VARCHAR(5) DEFAULT NULL;
@@ -210,6 +215,21 @@ BEGIN
   END;
 
   SET p_result = NULL, p_reject_reason = NULL, p_session_id = NULL;
+
+  -- Override: check the caller before anything else, so that a replay of an old request is
+  -- also refused without a valid actor (no actor, another guard, a deactivated account).
+  IF p_guard_user_id IS NOT NULL THEN
+    IF NOT fn_user_has_role(p_guard_user_id, 'GUARD') THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'override: caller is not an active GUARD account';
+    END IF;
+    IF NOT fn_is_app_actor(p_guard_user_id) THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'override: caller does not match @app_user_id';
+    END IF;
+    IF p_override_reason IS NULL OR TRIM(p_override_reason) = '' THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'override: a reason is required';
+    END IF;
+  END IF;
+
   -- Fingerprint of everything the gate sent: a retry must send exactly the same request.
   SET v_fp = UNHEX(SHA2(CONCAT_WS('|', 'IN', p_lane_id,
       COALESCE(HEX(p_plate_hmac), '-'), COALESCE(HEX(p_card_uid_hmac), '-'),
@@ -227,18 +247,6 @@ BEGIN
   END IF;
 
   IF p_result IS NULL THEN
-    IF p_guard_user_id IS NOT NULL THEN
-      IF NOT fn_user_has_role(p_guard_user_id, 'GUARD') THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'override: caller is not an active GUARD account';
-      END IF;
-      IF NOT fn_is_app_actor(p_guard_user_id) THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'override: caller does not match @app_user_id';
-      END IF;
-      IF p_override_reason IS NULL OR TRIM(p_override_reason) = '' THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'override: a reason is required';
-      END IF;
-    END IF;
-
     COMMIT;
     SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
     START TRANSACTION;
@@ -348,18 +356,24 @@ BEGIN
         IF v_pass_id IS NULL THEN SET v_reason = 'PASS_INVALID'; LEAVE checks; END IF;
       END IF;
 
-      -- authorization: owner's permit valid now (card, code, override) or the guest pass
+      -- authorization: owner ACTIVE and owner's permit valid now (card, code, override),
+      -- or the guest pass
       IF v_pass_id IS NULL THEN
+        SELECT person_type_id, status INTO v_ptype, v_owner_status
+        FROM persons WHERE person_id = v_owner_id;
+        IF v_owner_status <> 'ACTIVE' THEN SET v_reason = 'OWNER_INACTIVE'; LEAVE checks; END IF;
         SELECT permit_id INTO v_permit_id FROM permits
         WHERE vehicle_id = v_vehicle_id AND status = 'ACTIVE' AND valid_from <= v_now
           AND (valid_until IS NULL OR valid_until > v_now);
         IF v_permit_id IS NULL THEN SET v_reason = 'PERMIT_INVALID'; LEAVE checks; END IF;
-        SELECT person_type_id INTO v_ptype FROM persons WHERE person_id = v_owner_id;
       ELSE
         SET v_ptype = v_pass_type;
       END IF;
 
-      -- access policy (same query as policy_select.sql)
+      -- access policy (same query as policy_select.sql). FOR SHARE: an uncommitted edit of a
+      -- policy is waited for, and nobody can edit the chosen one until this session is
+      -- committed; then trg_policies_frozen protects it. Without the lock the session could
+      -- keep a max_dwell_minutes that its policy no longer has (test C15).
       SELECT policy_id, action, max_dwell_minutes INTO v_policy_id, v_policy_action, v_dwell
       FROM access_policies
       WHERE status = 'ACTIVE'
@@ -373,7 +387,7 @@ BEGIN
                ((person_type_id IS NOT NULL) + (vehicle_type_id IS NOT NULL)
                 + (gate_id IS NOT NULL)) DESC,
                policy_id ASC
-      LIMIT 1;
+      LIMIT 1 FOR SHARE;
       IF v_policy_action = 'DENY' THEN SET v_reason = 'POLICY_DENY'; LEAVE checks; END IF;
     END checks;
 
@@ -500,6 +514,21 @@ BEGIN
   END;
 
   SET p_result = NULL, p_reject_reason = NULL, p_session_id = NULL;
+
+  -- Override: check the caller before anything else, so that a replay of an old request is
+  -- also refused without a valid actor (no actor, another guard, a deactivated account).
+  IF p_guard_user_id IS NOT NULL THEN
+    IF NOT fn_user_has_role(p_guard_user_id, 'GUARD') THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'override: caller is not an active GUARD account';
+    END IF;
+    IF NOT fn_is_app_actor(p_guard_user_id) THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'override: caller does not match @app_user_id';
+    END IF;
+    IF p_override_reason IS NULL OR TRIM(p_override_reason) = '' THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'override: a reason is required';
+    END IF;
+  END IF;
+
   -- Fingerprint of everything the gate sent: a retry must send exactly the same request.
   SET v_fp = UNHEX(SHA2(CONCAT_WS('|', 'OUT', p_lane_id,
       COALESCE(HEX(p_plate_hmac), '-'), COALESCE(HEX(p_card_uid_hmac), '-'),
@@ -514,18 +543,6 @@ BEGIN
   END IF;
 
   IF p_result IS NULL THEN
-    IF p_guard_user_id IS NOT NULL THEN
-      IF NOT fn_user_has_role(p_guard_user_id, 'GUARD') THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'override: caller is not an active GUARD account';
-      END IF;
-      IF NOT fn_is_app_actor(p_guard_user_id) THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'override: caller does not match @app_user_id';
-      END IF;
-      IF p_override_reason IS NULL OR TRIM(p_override_reason) = '' THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'override: a reason is required';
-      END IF;
-    END IF;
-
     COMMIT;
     SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
     START TRANSACTION;
@@ -554,6 +571,9 @@ BEGIN
       SELECT session_id, permit_id, guest_pass_id, entry_time
         INTO v_session, v_s_permit, v_s_pass, v_s_entry
       FROM parking_sessions WHERE vehicle_id = v_vehicle_id AND open_flag = 1 FOR UPDATE;
+      -- v_now was read before waiting for the lock: an exit that started before the entry
+      -- committed must not end the session before it began (ck_sessions_times).
+      IF v_s_entry > v_now THEN SET v_now = v_s_entry; END IF;
     END IF;
     IF p_card_uid_hmac IS NOT NULL THEN
       SELECT c.card_id, c.person_id, c.status, p.status
@@ -1072,6 +1092,11 @@ BEGIN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'transfer: plate is blacklisted';
   END IF;
 
+  -- one audit row per permit revoked by the sale (the vehicle row lock keeps the set stable)
+  INSERT INTO audit_logs (changed_by, table_name, record_id, action, old_value, new_value)
+  SELECT p_admin_user_id, 'permits', permit_id, 'UPDATE',
+         JSON_OBJECT('status', status), JSON_OBJECT('status', 'REVOKED', 'cause', 'vehicle_transfer')
+  FROM permits WHERE vehicle_id = p_vehicle_id AND status <> 'REVOKED';
   UPDATE permits SET status = 'REVOKED' WHERE vehicle_id = p_vehicle_id AND status <> 'REVOKED';
   UPDATE access_codes SET revoked_at = v_now WHERE vehicle_id = p_vehicle_id AND valid_flag = 1;
   UPDATE vehicles SET status = 'RETIRED' WHERE vehicle_id = p_vehicle_id;
