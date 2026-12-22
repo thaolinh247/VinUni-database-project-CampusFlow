@@ -300,7 +300,14 @@ def _(c):
     gate(c, entry, MAIN_IN, plate, want='ACCEPTED')
     check('on campus' in call_refused(c, 'sp_assign_owner', a, vid, person(c)), 'on campus')
     gate(c, exit_, MAIN_OUT, plate, want='ACCEPTED')
-    check('VISITOR' in call_refused(c, 'sp_assign_owner', a, vid, person(c, VISITOR)), 'visitor')
+    # A VISITOR person cannot exist at all (triggers.sql: trg_persons_rules_ins), so the
+    # procedure's own VISITOR check is defence in depth and cannot be reached with real data.
+    try:
+        person(c, VISITOR)
+        raise Fail('a VISITOR person was created')
+    except mysql.connector.Error as e:
+        c.rollback()
+        check('guest types' in e.msg, 'visitor person refused by trigger')
     r = registered(c)
     check('already has an owner' in call_refused(c, 'sp_assign_owner', a, r.vehicle, person(c)), 'owned')
 
@@ -754,6 +761,43 @@ def _(c):
     res, rr, _ = exit_(c3, MAIN_OUT, r.plate, card=r.card)
     eq(res, 'ACCEPTED', 'caller transaction already open')
     c2.close(); c3.close()
+
+
+@test('P6b same request_id with different content -> REQUEST_CONFLICT, nothing written')
+def _(c):
+    r, other, g = registered(c), registered(c), guard(c)
+    rid = uid('req')
+    first = entry(c, MAIN_IN, r.plate, card=r.card, rid=rid)
+    eq(first[0], 'ACCEPTED', 'first accepted')
+    events = q1(c, "SELECT COUNT(*) FROM gate_events")
+    conflicts = [entry(c, MAIN_IN, other.plate, card=other.card, rid=rid),   # another vehicle
+                 entry(c, SIDE_IN, r.plate, card=r.card, rid=rid),           # another lane
+                 entry(c, MAIN_IN, r.plate, rid=rid),                        # no card this time
+                 exit_(c, MAIN_OUT, r.plate, card=r.card, rid=rid),          # exit with the entry's id
+                 override_entry(c, MAIN_IN, r.plate, g, rid=rid)]            # override with the same id
+    for res in conflicts:
+        eq(res, ('REJECTED', 'REQUEST_CONFLICT', None), 'conflict')
+    eq(q1(c, "SELECT COUNT(*) FROM gate_events"), events, 'no event written for a conflict')
+    eq(q1(c, "SELECT COUNT(*) FROM parking_sessions WHERE vehicle_id=%s", (other.vehicle,)), 0,
+       'the other vehicle did not get in')
+    eq(entry(c, MAIN_IN, r.plate, card=r.card, rid=rid), first, 'the identical retry still replays')
+
+
+@test('R9d a second EXIT code locked in the same session: scan logged, code locked, second alert')
+def _(c):
+    r = registered(c)
+    gate(c, entry, MAIN_IN, r.plate, card=r.card, want='ACCEPTED')
+    sid = q1(c, "SELECT session_id FROM parking_sessions WHERE vehicle_id=%s AND exit_time IS NULL", (r.vehicle,))
+    codes = []
+    for _round in range(2):
+        code_id, _tok = new_code(c, r, 'EXIT')
+        codes.append(code_id)
+        for _i in range(5):
+            gate(c, exit_, MAIN_OUT, r.plate, code=H(uid('wrong')), want='REJECTED')   # logged every time
+        eq(q(c, "SELECT failed_attempts, valid_flag FROM access_codes WHERE code_id=%s", (code_id,)),
+           [(5, None)], f'code {code_id} locked')
+    eq(q1(c, "SELECT COUNT(*) FROM alerts WHERE session_id=%s AND alert_type='CODE_LOCKED'", (sid,)), 2,
+       'one CODE_LOCKED per locked code')
 
 
 # =====================================================================

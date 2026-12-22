@@ -11,11 +11,13 @@ Run on a fresh database: schema.sql + seed_minimal.sql, then
 import threading
 import mysql.connector
 
-SOCK = '/var/run/mysqld/mysqld.sock'
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), 'app'))
+import config  # noqa: E402  (app/config.py: host / socket / credentials from env or .env)
 
 
 def conn():
-    return mysql.connector.connect(user='root', unix_socket=SOCK, database='campusflow')
+    return config.connect()
 
 
 def setup():
