@@ -86,7 +86,7 @@ The campus already uses license plate recognition (LPR) cameras. This project do
 ## 🧱 Database Design (ERD v3.2)
 
 Full design: relational schema, constraints, column semantics, normalization and business rules in [`docs/ERD_schema.md`](docs/ERD_schema.md); explanation in Vietnamese in [`docs/ERD_giai_thich.md`](docs/ERD_giai_thich.md).
-Physical ERD: [`docs/erd/campusflow_physical_erd.png`](docs/erd/campusflow_physical_erd.png) (DBML source for dbdiagram.io: [`docs/erd/campusflow.dbml`](docs/erd/campusflow.dbml)).
+Physical ERD: [`docs/erd/campusflow_physical_erd.png`](docs/erd/campusflow_physical_erd.png) (DBML source for dbdiagram.io: [`docs/erd/campusflow.dbml`](docs/erd/campusflow.dbml)). Report figures (overview and details by group): [`docs/erd/figures/`](docs/erd/figures/).
 
 ![CampusFlow physical ERD](docs/erd/campusflow_physical_erd.png)
 
@@ -142,7 +142,8 @@ Relationships (summary):
 │   ├── test_plan.md           # procedure-level and security test plan
 │   └── erd/
 │       ├── campusflow_physical_erd.png
-│       └── campusflow.dbml    # for dbdiagram.io
+│       ├── campusflow.dbml    # for dbdiagram.io
+│       └── figures/           # ERD figures of the design document (PDF) and the scripts that draw them
 ├── app/
 │   ├── crypto.py              # HMAC-SHA256 lookups, AES-256-GCM *_enc values, plate masking, keys from env
 │   ├── db.py                  # one pool per MySQL account; per-request @app_user_id and cleanup
@@ -216,6 +217,8 @@ After changing `schema.sql`, regenerate the docs:
 ```bash
 python3 sql/schema_doc.py   # schema section of docs/ERD_schema.md
 python3 sql/to_dbml.py      # docs/erd/campusflow.dbml
+# report figures (pip install pymupdf)
+cd docs/erd/figures && python3 erd_overview.py ../campusflow.dbml . && python3 erd_details.py ../campusflow.dbml .
 ```
 
 ---

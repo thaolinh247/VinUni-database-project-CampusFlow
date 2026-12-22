@@ -130,8 +130,8 @@ The MySQL server must run in campus time: `time_zone = '+07:00'`.
 - **Analytics:** analyst views are `v_an_sessions`, `v_an_events`, `v_an_alerts`; names and
   columns are a proposal to confirm. Group person-type statistics by the type at entry.
   Bulk-loading persons / cards as root adds one audit row each (system actor).
-- **Whoever keeps the dbdiagram:** re-export `docs/erd/campusflow_physical_erd.png`
-  (new column `gate_events.request_fingerprint`); `campusflow.dbml` is already regenerated.
+- **After a schema change:** regenerate `campusflow.dbml`, re-export
+  `docs/erd/campusflow_physical_erd.png` from dbdiagram.io, and rerun the scripts in `docs/erd/figures/`.
 
 ## 6. Open items
 
