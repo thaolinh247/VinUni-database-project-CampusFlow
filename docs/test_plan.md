@@ -2,7 +2,7 @@
 
 Owner: Security & Testing (Hoang Ngoc), with Database (Quyen) writing each procedure.
 Rule from CONTEXT.md §10: write these tests together with each procedure, not after.
-Schema-level tests already pass: `test_constraints.sql` (41 rejections) and `test_concurrency_db.py` (DB backstop for the two race cases). The tests below go through the procedures, the same way the gate simulator will.
+Schema-level tests already pass: `test_constraints.sql` (40 rejections, each checked by error number and constraint / message) and `test_concurrency_db.py` (DB backstop for the two race cases). The tests below go through the procedures, the same way the gate simulator will.
 
 **Status (Dec 20):** implemented in `sql/test_procedures.py` (P1–P8, R1–R26, Q1–Q2, T4–T6, plus extra checks R9b, R9c, R28–R30, X1: 53 checks) and `sql/test_concurrency_procs.py` (C1–C11, C3b, C6b, R27; 50 rounds each, C1 / C6 / C8 / C10 / C11 also passed at 300 rounds). All pass on MySQL 8.0.46. Still to do with the scheduled events: C12, T1–T3; T7 is covered by `test_constraints.sql`. Run everything with `bash sql/run_all_tests.sh`.
 
@@ -49,6 +49,7 @@ Every test also checks the log: exactly one `gate_events` row per request_id, wi
 | R21 | Expired EXIT code at exit | Rejected CODE_EXPIRED; owner's card still works |
 | R22 | Owner makes an ENTRY code, then enters by card; later (after exit) the ENTRY code is scanned | Code revoked when the session opened; scan rejected |
 | R23 | Card of an INACTIVE person | Entry rejected |
+| R23b | Owner INACTIVE: ENTRY code, guard override; then EXIT code while on campus | Entry rejected OWNER_INACTIVE (code not used up); exit accepted |
 | R24 | Guard tries to issue a guest pass for a banned plate | Issue procedure refuses |
 | R25 | Banned vehicle already on campus goes to an OUT lane | Exit accepted (blacklist blocks entry only) |
 | R26 | Owner revokes a code while the vehicle is on campus | Code revoked; session stays open until a real exit |
@@ -73,6 +74,7 @@ Every test also checks the log: exactly one `gate_events` row per request_id, wi
 | C11 | sp_transfer_vehicle and sp_entry for the same vehicle at the same instant | Either entry wins and transfer is refused (open session), or transfer wins and entry finds the new row; never an open session on a RETIRED row |
 | C13 | Two different requests with the same request_id at the same instant | One is processed, the other gets REQUEST_CONFLICT; one gate_events row, one session (Dec 22) |
 | C14 | sp_transfer_vehicle and sp_register_vehicle for the same plate at the same instant | Sale succeeds, registration refused (plate already ACTIVE); no deadlock; one ACTIVE row, owned by the buyer (Dec 22) |
+| C15 | Admin edits an unused policy while the first session is opened with it | Entry accepted; session and policy have the same limit; the edit wins (60) or is refused (30) (Dec 23) |
 | C12 | Overstay / expired-pass scheduled event runs while the vehicle exits | No OVERSTAY / EXPIRED_PASS alert for a session already closed; no deadlock (event locks vehicle → session like the procedures) |
 
 Lock order for every writer, procedures and scheduled events alike: vehicle row first, then session, then code / permit / pass. C1–C12 run through the gate simulator (many threads, many rounds) and check the invariants after each round.
@@ -87,6 +89,8 @@ Lock order for every writer, procedures and scheduled events alike: vehicle row 
 | T4 | Policy window crossing midnight (22:00–06:00) at 23:59, 00:00, 05:59, 06:00 | Correct allow/deny at each boundary |
 | T5 | Two ALLOW policies, same priority: DELIVERY any vehicle 30 min vs DELIVERY motorcycle at gate A 60 min; motorcycle enters gate A | Session gets the specific policy (60 min); car at gate A gets 30 min (checked already with policy_select.sql) |
 | T6 | Student enters (session type STUDENT), later becomes FACULTY_STAFF; rerun last year's per-type report | Old session still counted as STUDENT |
+| X2 | Exit that arrived before the entry committed | Accepted; exit_time = entry_time |
+| X3 | DELIVERY session (30 min) at 30:00 and 30:01 | Overstay only at 30:01, in both views |
 | T7 | Admin edits a policy used by sessions / deactivates it / edits an unused one | Edit refused; deactivate allowed (no longer matched); unused edit allowed |
 
 ## Security (Dec 22)
@@ -100,12 +104,12 @@ Owner: Security & Testing (Hoang Ngoc). Every row below is an automated test; th
 | Audit actor | root without actor → system actor (user 0) [A1]; active ADMIN → recorded [A2]; guard / owner / inactive admin / admin of an INACTIVE person / system actor as `@app_user_id` → write refused and rolled back [A3-A5]; `cf_admin` login without `@app_user_id` → refused [A7] | `test_audit.py` |
 | Audit content | no `password_hash`, `phone_enc`, `card_uid_hmac` in the JSON, flags instead [B1-B3]; no row for an UPDATE that changes nothing [B4]; DELETE keeps the old row [B5]; refused change leaves no audit row [A6] | `test_audit.py` |
 | Locked columns | persons never VISITOR / DELIVERY [D1]; system actor locked [D2]; account person / role / username [D3]; card holder / UID / issue time [D4]; lane gate / direction [D5]; person type names [D6]; ban shorten-only, delete only before it starts, same second included [D7, D8] | `test_audit.py` |
-| Admin procedures | register vehicle (audit without plate secrets, refusals, banned plate on a RETIRED row, two admins racing on one plate) [V1-V5]; permit suspend / reactivate / revoke, REVOKED final, exit with a suspended permit refused but override works [P1-P4]; lift ban: in force → ENDED, not started / same second → DELETED, over → refused [B1-B4]; resolve alert once, guard or admin only [A1] | `test_admin_procs.py` |
-| Caller = actor | each of the 13 procedures with a user parameter: `@app_user_id` NULL or another user of the same role → refused, database unchanged (CHECKSUM); right user → runs [M1-M3]; right id, wrong role → refused [M4]; gate procedures need no actor [M5] | `test_actor_match.py` |
+| Admin procedures | register vehicle (audit without plate secrets, refusals, banned plate on a RETIRED row, two admins racing on one plate) [V1-V5]; permit suspend / reactivate / revoke, REVOKED final, exit with a suspended permit refused but override works [P1-P4]; a sale audits each revoked permit [P5]; lift ban: in force → ENDED, not started / same second → DELETED, over → refused [B1-B4]; resolve alert once, guard or admin only [A1] | `test_admin_procs.py` |
+| Caller = actor | each of the 13 procedures with a user parameter: `@app_user_id` NULL or another user of the same role → refused, database unchanged (CHECKSUM); right user → runs [M1-M3]; right id, wrong role → refused [M4]; gate procedures need no actor [M5]; replay of an override needs the same active guard [M6] | `test_actor_match.py` |
 | Owner isolation | own ACTIVE vehicles only [O1]; own history only [O2]; guest-pass visits before registration hidden (FR11) [O3]; after a sale the seller keeps the history, the buyer does not see it [O4]; codes without HMAC [O5]; time window [O6]; another owner / a guard / no actor refused [O7] | `test_owner_isolation.py` |
 | Least privilege | exact routine and table / column grants per role, nothing on internal routines, no server privileges [G1, G2]; each real account does its job and gets a privilege error (1142 / 1143 / 1370 / 1227) for everything else [R1-R5]; login lookup only for active accounts of ACTIVE persons, never the system actor, same empty answer otherwise [L1, L2] | `test_permissions.py` |
 | Connections | next request never sees the previous user (pool reset on and off); an error with unread rows keeps the original error and a usable connection; half-done writes rolled back; committed writes audited; user 0 passed as 0 [C1-C5]; evidence of the "Unread result found" failure without `consume_results` [C6] | `app/test_connection_reuse.py` |
 | Crypto | bad / missing / reused keys stop start-up [K1]; plate, card and phone normalization and masking [N1-N3]; separate HMAC keys, random access codes [H1, H2]; AES-GCM round trip, format, unique nonces, tamper / wrong column / wrong key rejected, key rotation [E1-E4]; no plaintext in logs [S1] | `app/test_crypto.py` |
-| Gate simulator | many threads, random lanes, unknown plates / cards, wrong direction, identical retries (replayed), request ids reused for another request (REQUEST_CONFLICT), same-vehicle races; afterwards every invariant holds and every request id is logged exactly once | `sim/gate_simulator.py` |
+| Gate simulator | many threads, random lanes, unknown plates / cards, wrong direction, identical retries (replayed), request ids reused for another request (REQUEST_CONFLICT), same-vehicle races; afterwards the state invariants hold, every request id is logged exactly once and any unexpected error fails the run | `sim/gate_simulator.py` |
 
 Each test file was also run against deliberately broken versions (e.g. `CURRENT_USER()` in place of `USER()`, password hash written to the audit JSON, the ADMIN check removed, the FR11 `permit_id IS NOT NULL` filter removed, an extra grant): every break was caught.

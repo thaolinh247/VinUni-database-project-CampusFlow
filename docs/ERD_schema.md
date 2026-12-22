@@ -1,7 +1,7 @@
 # CampusFlow — ERD v3.2 & relational schema (Dec 20)
 
 Source of truth: `sql/schema.sql`. The "Schema" section below is generated from the live database by `schema_doc.py`, so it matches the SQL exactly; regenerate it after every schema change.
-Tests on MySQL 8.0.46: `test_constraints.sql` (run with `sql/run_tests.py`) — all 41 expected rejections fire on the intended constraint or trigger; `test_concurrency_db.py` — two threads racing on the same vehicle's entry and on the same EXIT code, exactly one wins in 20/20 rounds each. Procedures: `sql/procedures.sql` (section "Procedures" below); `test_procedures.py` (53 checks) and `test_concurrency_procs.py` (13 race scenarios, 50 rounds each) pass, see `docs/test_plan.md`.
+Tests on MySQL 8.4.2, 8.0.46 and 26.10.0: `test_constraints.sql` (run with `sql/run_tests.py`) — all 40 expected rejections fire on the intended constraint or trigger (checked by error number and name); `test_concurrency_db.py` — two threads racing on the same vehicle's entry and on the same EXIT code, exactly one wins in 20/20 rounds each. Procedures: `sql/procedures.sql` (section "Procedures" below); `test_procedures.py` (58 checks) and `test_concurrency_procs.py` (17 race scenarios) pass, see `docs/test_plan.md`.
 Diagrams: `docs/erd/campusflow_physical_erd.png` (physical ERD), `docs/erd/campusflow.dbml` (DBML source, for dbdiagram.io). 17 entities, 37 relationships. Policy choice: `policy_select.sql` (reference query, tested).
 
 ## Schema (generated; _pk_ = primary key, types without UNSIGNED, no NULL mark = NOT NULL)
@@ -80,6 +80,7 @@ Diagrams: `docs/erd/campusflow_physical_erd.png` (physical ERD), `docs/erd/campu
   | NO_CREDENTIAL | registered vehicle, nothing presented |
   | UNKNOWN_CARD / UNKNOWN_CODE | card UID / QR token matches no card / code |
   | CARD_INVALID | card SUSPENDED/REVOKED, holder INACTIVE, or not the vehicle owner's |
+  | OWNER_INACTIVE | the vehicle's owner is an INACTIVE person (entry by code or guard override; a card gives CARD_INVALID) |
   | PERMIT_INVALID | no permit valid now (expired, SUSPENDED, REVOKED) |
   | CODE_EXPIRED / CODE_REVOKED / CODE_USED / CODE_WRONG_TYPE | code exists but cannot be used for this operation |
   | CODE_MISMATCH | code belongs to another vehicle (presented_code_id kept) |
@@ -105,7 +106,7 @@ Diagrams: `docs/erd/campusflow_physical_erd.png` (physical ERD), `docs/erd/campu
 Analysis details (candidate keys, FDs and normal form of every relation): design document, Section 4.
 
 - Generated columns (`open_flag`, `valid_flag`, `active_plate`, `accepted_session_id`, `dedupe_session_id`) are excluded: the DBMS computes them from the same tuple. Nullable UNIQUE columns are not candidate keys.
-- **Classical FDs** (determinant never NULL): 15 relations are in BCNF. `vehicles` (plate_hmac → plate_masked) and `access_codes` (created_at → expires_at, lifetime fixed at 1 hour) are in 2NF but not 3NF.
+- **Unconditional FDs** (determinant never NULL): 15 relations are in BCNF. `vehicles` (plate_hmac → plate_masked) and `access_codes` (created_at → expires_at, lifetime fixed at 1 hour) are in 2NF but not 3NF.
 - **Conditional dependencies on nullable references** are reported separately: for each non-null subset we check whether the determinant is unique there. `guest_pass_id`, `entry_code_id`, `exit_code_id` are UNIQUE in `parking_sessions`, so they cause no repetition; `permit_id → vehicle_id` does repeat (many sessions per permit), as do `session_id / code_id / guest_pass_id → vehicle_id` in `gate_events`.
 - The table below separates **redundant values** from **historical facts** (`applied_person_type_id` of a permit session) and **independent references** (`gate_events.presented_code_id`, `alerts.session_id` of an alert with no event). Assurance differs: composite FKs and CHECKs are enforced by the DBMS; snapshots are written by procedures; `plate_masked` is written by the application and not checked by the database.
 
@@ -132,7 +133,7 @@ Every gate operation and every write with a business rule goes through one of th
 |---|---|---|---|
 | `sp_entry` | gate | request_id, lane_id, plate_hmac, card_uid_hmac, code_hmac → result, reject_reason, session_id | Entry by owner card, ENTRY code, or (nothing presented, ownerless vehicle) guest pass by plate |
 | `sp_exit` | gate | same as sp_entry | Exit by owner card, EXIT code, or the session's guest pass |
-| `sp_guard_override_entry` | GUARD | request_id, lane_id, plate_hmac, guard_user_id, override_reason → same | Entry without a credential; permit, blacklist, open session and policy still checked; MANUAL_OVERRIDE |
+| `sp_guard_override_entry` | GUARD | request_id, lane_id, plate_hmac, guard_user_id, override_reason → same | Entry without a credential; owner status, permit, blacklist, open session and policy still checked; MANUAL_OVERRIDE |
 | `sp_guard_override_exit` | GUARD | same | Exit whatever the credentials; no open session → only logged; MANUAL_OVERRIDE |
 | `sp_create_access_code` | OWNER | user_id, vehicle_id, code_type, code_hmac → code_id, expires_at | ENTRY (off campus) or EXIT (on campus) code, 1 hour, needs a valid permit; revokes the previous valid code |
 | `sp_revoke_access_code` | OWNER | user_id, code_id → revoked | Owner cancels a code; FALSE if it was no longer valid |
@@ -144,16 +145,19 @@ Every gate operation and every write with a business rule goes through one of th
 Internal, not granted to any role: `sp_gate_entry_core`, `sp_gate_exit_core`, `sp_lock_vehicle_by_plate`, `sp_code_failed_scan`, `fn_user_has_role`.
 
 Implementation rules:
-- Each call: COMMIT any caller transaction, READ COMMITTED, one transaction; time = NOW(3) read once (tests move it with SET TIMESTAMP).
+- Each call: COMMIT any caller transaction, READ COMMITTED, one transaction. The procedure owns the transaction: the app must not call it with pending writes on the connection, and work that must be atomic goes in one procedure.
+- Time = NOW(3) read once (tests move it with SET TIMESTAMP). MySQL fixes NOW() when the CALL starts, so validity is judged when the request arrived, not when the lock was obtained. An exit that arrived before its entry committed is recorded at entry_time.
+- The access policy is read FOR SHARE: an uncommitted edit is waited for, and the chosen policy cannot be edited until the session is committed and the freeze trigger protects it (test C15).
+- Guard override: the caller (role, @app_user_id, reason) is checked before the request_id lookup, so a replay also needs the right guard.
 - The vehicle row is always locked by PRIMARY KEY (`sp_lock_vehicle_by_plate` looks the plate up without a lock, locks the row, re-checks it is still ACTIVE). Locking through the `active_plate` index deadlocked with `sp_transfer_vehicle` (found by test C11).
 - Idempotency: a known request_id returns the stored result; two identical request_ids at the same instant → the loser catches the duplicate key on `gate_events.request_id` and returns the winner's result.
-- Entry check order: lane direction → gate / lane ACTIVE → blacklist → vehicle known → no open session → credential → permit (or guest pass) → policy. Exit: lane direction → gate / lane ACTIVE → vehicle known → open session → credential (REVOKED / SUSPENDED rejected, validity windows not checked).
+- Entry check order: lane direction → gate / lane ACTIVE → blacklist → vehicle known → no open session → credential → owner ACTIVE → permit (or guest pass) → policy. Exit: lane direction → gate / lane ACTIVE → vehicle known → open session → credential (REVOKED / SUSPENDED rejected, validity windows not checked).
 - Card and code both presented → the card is used.
 - Failed code scans (counted against the vehicle's valid code; the 5th revokes it with CODE_LOCKED): every code rejection (UNKNOWN_CODE, CODE_MISMATCH, CODE_WRONG_TYPE, CODE_USED, CODE_REVOKED / CODE_LOCKED, CODE_EXPIRED). A rejection decided before the code is read (e.g. DUPLICATE_ENTRY, NO_OPEN_SESSION) does not count. If the vehicle has no valid code, there is nothing to lock: the scan is only logged.
 - Alerts: DUPLICATE_ENTRY and EXPIRED_PASS once per session; BLACKLIST_HIT once per plate while unresolved; EXIT_WITHOUT_SESSION on every exit scan with no open session; MANUAL_OVERRIDE for each accepted override (a refused override is only logged).
 
 ## Rules enforced in procedures / triggers (not by DDL)
-- Entry card belongs to the vehicle's owner (cards belong to people, not vehicles), and the card holder must be an ACTIVE person (restricting an individual = person INACTIVE, cards SUSPENDED/REVOKED, permits revoked).
+- Entry card belongs to the vehicle's owner (cards belong to people, not vehicles), and the card holder must be an ACTIVE person (restricting an individual = person INACTIVE: their vehicles cannot enter by card, code or override. Disabling only the web account does not affect issued permits or codes).
 - entry_code_id has code_type ENTRY; exit_code_id has code_type EXIT; an EXIT code can be created only while the vehicle has an open session.
 - Automatic code revocation, in the same transaction as the session change:
 
@@ -179,6 +183,7 @@ Implementation rules:
   | Guest pass validity window | checked | not checked (EXPIRED_PASS alert while on campus, exit allowed) |
   | Access code expires_at > NOW(3) | checked | checked (expired EXIT code → owner uses the card or a new code) |
   | Credential REVOKED / SUSPENDED (card, permit, pass, code) | rejected | rejected (guard override can let the vehicle out) |
+  | Owner is an ACTIVE person | checked (card, code, override) | card only (CARD_INVALID); a code or an override still works |
   | Access policy | checked | not checked |
   | Gate and lane ACTIVE | checked | checked |
   | Blacklist | checked, by plate across all vehicle rows (see below) | not checked |
@@ -189,10 +194,11 @@ Implementation rules:
 - Blacklist check on entry looks at every vehicle row with the same `plate_hmac`, RETIRED rows included, so a ban follows the plate even if a sale bypassed `sp_transfer_vehicle`.
 - An accepted event must match its session: the entry event's lane and credential equal the session's entry lane and entry card / code; the exit event's lane equals exit_lane_id. Both written in the same transaction (DB guarantees at most one accepted IN / OUT per session).
 - BLACKLIST_HIT: create a new alert only if the vehicle has no unresolved one (alerts.event_id → gate_events.vehicle_id), checked after locking the vehicle row.
-- `sp_transfer_vehicle`, in ONE transaction, vehicle row locked: refuse if the vehicle has an open session or an active blacklist entry; revoke its ACTIVE permits and its valid code; retire the row; insert the new row for the new owner. An ownerless (guest) row may simply be given an owner (and its ACTIVE guest passes revoked).
+- `sp_transfer_vehicle`, in ONE transaction, vehicle row locked: refuse if the vehicle has an open session or an active blacklist entry; revoke its non-revoked permits (one audit row each, with the old status) and its valid code; retire the row; insert the new row for the new owner. An ownerless (guest) row may simply be given an owner (and its ACTIVE guest passes revoked).
 - Permit issue / renewal: lock the vehicle row (FOR UPDATE) before inserting, so two concurrent issues are serialized; the overlap trigger is the backstop. Entry uses the single permit with valid_from <= NOW(3) < valid_until (or open-ended).
 - Permits and codes are created only for vehicles with an owner (also enforced by triggers); the code-creating procedure checks the logged-in OWNER account's person is that owner.
 - Access policy choice (`policy_select.sql`): only ACTIVE policies; matching person type / vehicle type / gate (NULL = any) and time window (both NULL = all day; time_from > time_to crosses midnight; end exclusive). Winner: highest priority → DENY over ALLOW → most specific (count of non-NULL person type, vehicle type, gate) → lowest policy_id. No match → ALLOW, no dwell limit. The winning ALLOW policy's id and max_dwell_minutes are stored on the session.
+- Overstay: `NOW(3)` (or exit_time) > entry_time + applied_max_dwell_minutes, compared as timestamps, no rounding. Same rule in both views and in the scheduled event.
 - Policies with history are never edited (trigger `trg_policies_frozen`): set status INACTIVE and create a new policy. Unused policies may be edited or deleted.
 - A gate has ≥ 1 lane.
 - gate_events / audit_logs append-only (triggers).
@@ -231,6 +237,7 @@ Implementation rules:
 17. An unrecognised credential is recorded through `reject_reason` codes (UNKNOWN_CARD, UNKNOWN_CODE, NO_CREDENTIAL…), not a credential_type column.
 
 ## History
+- Design-review fixes (Dec 23, no table change): OWNER_INACTIVE, policy read FOR SHARE, actor check before replay, permit audit on sale, exact overstay rule, exit time never before entry time.
 - Procedures (Dec 20, no schema change): `sql/procedures.sql` with the 10 public procedures above; procedure and race tests; vehicle row locked by primary key (deadlock found by C11 fixed).
 - v1 (Dec 18): preliminary schema in CONTEXT.md §5.
 - v2 (Dec 18): §9 decisions — gate_lanes, ENTRY/EXIT codes, policy_id on sessions, override columns, alert dedupe; removed sessions.person_id and access_codes.session_id.
