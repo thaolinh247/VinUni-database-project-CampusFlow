@@ -193,6 +193,7 @@ CHECK:
 Table gate_events {
   event_id bigint [pk, increment]
   request_id varchar(64) [not null, unique]
+  request_fingerprint binary(32)
   lane_id smallint [not null]
   vehicle_id int
   session_id bigint
@@ -228,11 +229,11 @@ Table alerts {
   created_at datetime(3) [not null]
   resolved_at datetime(3)
   resolved_by int
-  dedupe_session_id bigint [note: 'GENERATED: if((alert_type = "MANUAL_OVERRIDE"),NULL,session_id)']
+  dedupe_session_id bigint [note: 'GENERATED: if((alert_type in ("MANUAL_OVERRIDE","CODE_LOCKED")),NULL,session_id)']
   indexes {
     (dedupe_session_id, alert_type) [unique, name: 'uq_alerts_once_per_session']
   }
-  Note: '''One alert per session per type, except MANUAL_OVERRIDE (dedupe_session_id).
+  Note: '''One alert per session per type, except MANUAL_OVERRIDE and CODE_LOCKED (dedupe_session_id).
 
 CHECK:
 - ((session_id is not null) or (event_id is not null))
