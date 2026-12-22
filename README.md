@@ -69,13 +69,14 @@ The campus already uses license plate recognition (LPR) cameras. This project do
 - **Concurrency:** different vehicles are processed in parallel at different gates without unnecessary contention; requests for the same vehicle are serialized.
 - **Integrity:** primary keys, foreign keys (including composite FKs that tie sessions, codes, passes and events to the same vehicle) and `CHECK` constraints (e.g. exit time ≥ entry time; exactly one authorization source per session: permit XOR guest pass); schema normalized to 3NF, with each redundancy justified in [`docs/ERD_schema.md`](docs/ERD_schema.md).
 - **Security:**
-  - One MySQL account per role (`cf_guard`, `cf_owner`, `cf_admin`, `cf_analyst`) with least-privilege grants. The Flask backend keeps a separate connection pool for each account and runs every request with the account of the logged-in user's role, never with a shared privileged account.
-  - Procedures run with `SQL SECURITY DEFINER`; the guard account can only execute the gate procedures and read masked views.
+  - One MySQL account per role (`cf_guard`, `cf_owner`, `cf_admin`, `cf_analyst`) with least-privilege grants (MySQL roles in `sql/roles.sql`, column-level `UPDATE` for admins), plus `cf_auth`, which can only run the login lookup. The Flask backend keeps a separate connection pool for each account and runs every request with the account of the logged-in user's role, never with a shared privileged account.
+  - Procedures run with `SQL SECURITY DEFINER`; the guard account can only execute the gate procedures and read masked views, owners only reach their own data through procedures, analysts only read analytical views.
+  - The backend declares the logged-in user on each request (`SET @app_user_id`); every procedure with a user parameter refuses any other caller, and audit triggers refuse application writes without it.
   - Prepared statements to prevent SQL injection.
   - Website passwords hashed with bcrypt in the application layer; the database stores only the hash.
   - Access codes stored as a keyed HMAC computed in the application layer.
-  - License plates and card UIDs stored as keyed HMAC (for lookup), and plates additionally as an encrypted value (AES-256-GCM, random nonce per value) and a masked value, never as raw text. The HMAC key and the encryption key are separate. Keys are kept outside the database and the repository.
-- **Auditability:** every gate request is logged in `gate_events`, including rejected ones (with a fixed list of reject reasons). Logs are append-only and protected by triggers, and administrative changes are recorded in `audit_logs`.
+  - License plates and card UIDs stored as keyed HMAC-SHA256 (for lookup, one key per purpose), plates and phone numbers additionally encrypted with AES-256-GCM (`app/crypto.py`), and plates as a masked value for guards, never as raw text. Keys are kept outside the database and the repository.
+- **Auditability:** every gate request is logged in `gate_events`, including rejected ones (with a fixed list of reject reasons). `gate_events` and `audit_logs` are append-only (triggers), and every administrative change is recorded in `audit_logs` with the admin who made it (never password hashes, phone ciphertext or card UIDs).
 - **Performance:** indexes chosen from the query workload and measured with `EXPLAIN` / `EXPLAIN ANALYZE` before and after, at 10k and 100k gate events (1M as a stretch goal).
 - **Scalability:** supports N gates with N lanes each; a new gate or lane needs no schema change.
 - **Reproducibility:** the whole system can be rebuilt from the SQL scripts and seed data in this repository.
@@ -113,7 +114,7 @@ Main design decisions:
 
 - **Cards and access codes are separate tables.** A card belongs to a person and is long-lived; an access code belongs to a vehicle and is used once.
 - **Gates and lanes are separate.** Procedures receive a `lane_id`; the gate is derived through the lane. A cross-gate exit is an exit whose lane belongs to a different gate than the entry lane.
-- **Generated columns + `UNIQUE`** enforce "at most one" rules: `parking_sessions.open_flag` (one open session per vehicle), `access_codes.valid_flag` (one valid code per vehicle), `vehicles.active_plate` (one active row per plate), `gate_events.accepted_session_id` (one accepted IN and OUT event per session) and `alerts.dedupe_session_id` (one alert per session per type, except MANUAL_OVERRIDE).
+- **Generated columns + `UNIQUE`** enforce "at most one" rules: `parking_sessions.open_flag` (one open session per vehicle), `access_codes.valid_flag` (one valid code per vehicle), `vehicles.active_plate` (one active row per plate), `gate_events.accepted_session_id` (one accepted IN and OUT event per session) and `alerts.dedupe_session_id` (one alert per session per type, except MANUAL_OVERRIDE and CODE_LOCKED).
 - **Snapshots at entry.** `parking_sessions.applied_person_type_id` and `applied_max_dwell_minutes` keep the values used at entry, so later changes to a person's type or a policy do not change old statistics or overstay checks.
 - **Access policies** are checked on entry only: the highest priority wins, then DENY over ALLOW, then the most specific policy; no match means ALLOW ([`sql/policy_select.sql`](sql/policy_select.sql)). Policies already used by a session are frozen and replaced by a new version.
 - **Exit is never blocked by expiry.** A vehicle whose permit or pass expired while on campus can still leave; only revoked or suspended credentials are rejected. Alerts never block exit.
@@ -134,25 +135,44 @@ Relationships (summary):
 .
 ├── README.md
 ├── requirements.txt
+├── .env.example               # names of every key / password the app needs (copy to .env, never commit)
 ├── docs/
 │   ├── ERD_schema.md          # relational schema (generated), constraints, rules, normalization
 │   ├── ERD_giai_thich.md      # ERD explanation (Vietnamese)
-│   ├── test_plan.md           # procedure-level test plan
+│   ├── test_plan.md           # procedure-level and security test plan
 │   └── erd/
 │       ├── campusflow_physical_erd.png
 │       └── campusflow.dbml    # for dbdiagram.io
+├── app/
+│   ├── crypto.py              # HMAC-SHA256 lookups, AES-256-GCM *_enc values, plate masking, keys from env
+│   ├── db.py                  # one pool per MySQL account; per-request @app_user_id and cleanup
+│   ├── test_crypto.py
+│   └── test_connection_reuse.py
+├── sim/
+│   └── gate_simulator.py      # multi-threaded gate requests through the gate procedures
 └── sql/
     ├── schema.sql             # DDL + integrity triggers (drops and recreates `campusflow`)
     ├── seed_minimal.sql       # lookup data, gates, lanes, access policies
-    ├── procedures.sql         # stored procedures: gate entry/exit, overrides, access codes, guest passes, permits, sales
+    ├── procedures.sql         # stored procedures: gate entry/exit, overrides, access codes, guest passes,
+    │                          #   permits (issue / status), vehicle registration and sales, bans, alerts
+    ├── triggers.sql           # system actor, append-only logs, locked columns, audit_logs
+    ├── views.sql              # guard / analyst views, owner read procedures, login lookup
+    ├── roles.sql              # MySQL roles r_guard, r_owner, r_admin, r_analyst, r_auth and their grants
+    ├── create_accounts.py     # creates the cf_* login accounts from .env and gives each its role
     ├── policy_select.sql      # reference query for choosing the access policy
     ├── test_constraints.sql   # constraint smoke tests (41 expected rejections)
     ├── run_tests.py           # runs test_constraints.sql and reports PASS / FAIL
     ├── test_concurrency_db.py # DB-level race tests (same vehicle, same EXIT code)
     ├── test_procedures.py     # procedure tests (test plan P, R, Q, T)
     ├── test_concurrency_procs.py # procedure race tests (test plan C1-C11, R27)
-    ├── proc_testlib.py        # shared fixtures for the two procedure test files
-    ├── run_all_tests.sh       # runs every suite, each on a fresh database
+    ├── test_audit.py          # triggers: append-only, audit actor and content, locked columns
+    ├── test_admin_procs.py    # register vehicle, permit status, lift ban, resolve alert
+    ├── test_actor_match.py    # every procedure with a user refuses a caller other than @app_user_id
+    ├── test_owner_isolation.py # owners see only their own vehicles, history and codes
+    ├── test_permissions.py    # least privilege with the real accounts; login lookup
+    ├── proc_testlib.py        # shared fixtures for the procedure test files
+    ├── sec_testlib.py         # shared harness for the security test files
+    ├── run_all_tests.sh       # runs every suite
     ├── schema_doc.py          # regenerates the schema section of docs/ERD_schema.md
     └── to_dbml.py             # exports the live schema to DBML
 ```
@@ -165,19 +185,31 @@ Requirements: MySQL 8.4 LTS (≥ 8.0.18; tests so far run on 8.0.46) and Python 
 
 ```bash
 pip install -r requirements.txt
+cp .env.example .env          # then fill in keys and passwords (see the comments in the file)
 
-# 1. Build the database (WARNING: drops any existing `campusflow` database)
+# 1. Build the database (WARNING: drops any existing `campusflow` database).
+#    Order matters: roles.sql must run last, and again after any reload of
+#    procedures.sql or views.sql (reloading them drops their grants).
 mysql -u root -p < sql/schema.sql
 mysql -u root -p < sql/seed_minimal.sql
 mysql -u root -p campusflow < sql/procedures.sql
+mysql -u root -p campusflow < sql/triggers.sql
+mysql -u root -p campusflow < sql/views.sql
+mysql -u root -p campusflow < sql/roles.sql
+python3 sql/create_accounts.py   # cf_guard, cf_owner, cf_admin, cf_analyst, cf_auth from .env
 
-# 2. All tests, each suite on a freshly rebuilt database (drops `campusflow` each time)
+# 2. All tests (drops and rebuilds `campusflow`; creates and drops the cf_* accounts)
 MYSQL="mysql -u root -p" bash sql/run_all_tests.sh
+
+# 3. Gate simulator (keys from .env; --ephemeral-keys for throwaway keys)
+python3 sim/gate_simulator.py --vehicles 200 --guests 40 --requests 10000 --threads 8
 ```
 
-Each suite needs its own fresh database (`test_constraints.sql` writes rows directly, bypassing the procedures). To run one suite by hand, rebuild with step 1, then `python3 sql/run_tests.py sql/test_constraints.sql`, `python3 sql/test_concurrency_db.py`, or `python3 sql/test_procedures.py && python3 sql/test_concurrency_procs.py` (these two can share one database).
+The MySQL server must run in campus local time (`time_zone = '+07:00'`, see the conventions in `schema.sql`); access policies compare `NOW()` with local opening hours.
 
-The Python scripts currently connect as `root` through the local socket `/var/run/mysqld/mysqld.sock`; change the `connect(...)` call at the top of each script if your MySQL setup differs. Never commit passwords or HMAC / encryption keys: put them in a local `.env` file (ignored by Git).
+To run one suite by hand, rebuild with step 1, then `python3 sql/run_tests.py sql/test_constraints.sql`, `python3 sql/test_concurrency_db.py`, or any of the other `test_*.py` files (suites 3-10 in `run_all_tests.sh` can share one database).
+
+Connection settings for every script, test and the simulator live in one place, `app/config.py`: it reads `CF_DB_HOST` / `CF_DB_PORT` or `CF_DB_SOCKET` and `CF_SETUP_USER` / `CF_SETUP_PASSWORD` from the environment or `.env`, and with nothing set it finds the local socket on Linux (`/var/run/mysqld/mysqld.sock`) or macOS (`/tmp/mysql.sock`), else uses TCP `127.0.0.1:3306`. `python3 app/config.py` prints what it will use. On macOS with a root password, put `CF_SETUP_PASSWORD=...` in `.env` and run the same commands; `run_all_tests.sh` passes the settings to the `mysql` client too. The backend uses `app/db.py`: one pool per `cf_*` account, `SET @app_user_id` for the logged-in user on every request (audit triggers and procedures refuse writes without it). Never commit passwords or HMAC / encryption keys: they live in `.env` (ignored by Git).
 
 After changing `schema.sql`, regenerate the docs:
 

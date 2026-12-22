@@ -1,6 +1,9 @@
 """Dump the live campusflow schema as compact markdown so the doc always matches schema.sql."""
 import mysql.connector
-c = mysql.connector.connect(user='root', unix_socket='/var/run/mysqld/mysqld.sock', database='information_schema')
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), 'app'))
+import config  # noqa: E402  (app/config.py: host / socket / credentials from env or .env)
+c = config.connect(database_name='information_schema')
 q = lambda sql, *a: (cur := c.cursor()).execute(sql, a) or cur.fetchall()
 order = ['person_types','persons','app_users','vehicle_types','vehicles','permits','cards','access_codes',
          'gates','gate_lanes','access_policies','guest_passes','blacklist','parking_sessions','gate_events',

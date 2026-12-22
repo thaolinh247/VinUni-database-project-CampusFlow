@@ -1,4 +1,4 @@
-"""Procedure-level concurrency tests for CampusFlow (docs/test_plan.md C1-C11, R27).
+"""Procedure-level concurrency tests for CampusFlow (docs/test_plan.md C1-C11, C13, R27).
 
 Threads with their own connections are released at the same instant (threading.Barrier)
 and call the real procedures, like gates and browser tabs would. Each scenario runs
@@ -293,6 +293,20 @@ def _(c):
     refused = [x for x in res if x[0] == 'refused']
     if len(refused) != 1 or 'overlaps' not in refused[0][1]: return f'{res}'
     if q1(c, "SELECT COUNT(*) FROM permits WHERE vehicle_id=%s", (r.vehicle,)) != 1: return 'permits != 1'
+
+
+@scenario('C13 two different requests with the same request_id at the same instant')
+def _(c):
+    a, b = registered(c), registered(c)
+    rid = uid('req')
+    res = race(lambda k: entry(k, MAIN_IN, a.plate, card=a.card, rid=rid),
+               lambda k: entry(k, SIDE_IN, b.plate, card=b.card, rid=rid))
+    if errors(res): return f'errors {errors(res)}'
+    if accepted(res) != 1: return f'accepted {accepted(res)}: {res}'
+    if ('REJECTED', 'REQUEST_CONFLICT', None) not in res: return f'no conflict: {res}'
+    if q1(c, "SELECT COUNT(*) FROM gate_events WHERE request_id=%s", (rid,)) != 1: return 'events != 1'
+    inside = q1(c, "SELECT COUNT(*) FROM parking_sessions WHERE vehicle_id IN (%s,%s)", (a.vehicle, b.vehicle))
+    if inside != 1: return f'sessions {inside}'
 
 
 print(f'{len(failures)} failed')

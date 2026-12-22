@@ -1,26 +1,74 @@
 #!/usr/bin/env bash
-# Runs every test suite, each on a freshly rebuilt database (the suites must not share one:
-# test_constraints.sql writes rows directly, bypassing the procedures).
-# WARNING: drops and recreates the `campusflow` database.
-#   bash sql/run_all_tests.sh            (MYSQL="mysql -u root -p" to be asked for a password)
+# Runs every test suite. Suites 1, 2, 3 and 12 start from a freshly rebuilt database
+# (test_constraints.sql writes rows directly, bypassing the procedures); suites 3-10 share one.
+# Load order: schema -> seed -> procedures -> triggers -> views -> roles.
+# Reloading procedures.sql or views.sql drops their routines / views and the grants on them,
+# so roles.sql must always run after them (fresh() does).
+# WARNING: drops and recreates the `campusflow` database, and creates then drops the
+# cf_* MySQL accounts (test_permissions.py) — run it on a development server only.
+#   bash sql/run_all_tests.sh
+# Connection settings come from app/config.py (environment or .env): CF_DB_HOST / CF_DB_PORT or
+# CF_DB_SOCKET (auto-detected on Linux and macOS), CF_SETUP_USER / CF_SETUP_PASSWORD. The mysql
+# client gets the same settings; the password goes through MYSQL_PWD, not the command line.
+# Set MYSQL yourself to override, e.g. MYSQL="mysql -u root -p".
 set -euo pipefail
 cd "$(dirname "$0")"
-MYSQL=${MYSQL:-"mysql -u root"}
+if [ -z "${MYSQL:-}" ]; then
+  MYSQL="mysql $(python3 ../app/config.py mysql-args)"
+  CF_PW=$(python3 -c "import sys; sys.path.insert(0, '../app'); import config; print(config.setup_credentials()[1])")
+  [ -n "$CF_PW" ] && export MYSQL_PWD="$CF_PW"
+fi
+export CF_TEST_ACCOUNTS=recreate
 
+# Call fresh on a line of its own: inside `fresh && cmd` Bash ignores set -e in the function,
+# so a failed load would go unnoticed and the tests would run on a half-built database.
 fresh() {
   $MYSQL < schema.sql
   $MYSQL < seed_minimal.sql
   $MYSQL campusflow < procedures.sql
+  $MYSQL campusflow < triggers.sql
+  $MYSQL campusflow < views.sql
+  $MYSQL campusflow < roles.sql
 }
+summary() { grep -E "^(FAIL|ERROR)|^[0-9]+ passed"; }
 
-echo "== 1/4 constraint tests (test_constraints.sql)"
-fresh && python3 run_tests.py test_constraints.sql | tail -1
+echo "== 1/12 constraint tests (test_constraints.sql)"
+fresh
+python3 run_tests.py test_constraints.sql | tail -1
 
-echo "== 2/4 DB-level concurrency tests (test_concurrency_db.py)"
-fresh && python3 test_concurrency_db.py | grep -E "^T[0-9]"
+echo "== 2/12 DB-level concurrency tests (test_concurrency_db.py)"
+fresh
+python3 test_concurrency_db.py | grep -E "^T[0-9]"
 
-echo "== 3/4 procedure tests (test_procedures.py)"
-fresh && python3 test_procedures.py | grep -E "^(FAIL|ERROR)|passed"
+echo "== 3/12 procedure tests (test_procedures.py)"
+fresh
+python3 test_procedures.py | summary
 
-echo "== 4/4 procedure concurrency tests (test_concurrency_procs.py)"
+echo "== 4/12 procedure concurrency tests (test_concurrency_procs.py)"
 python3 test_concurrency_procs.py | grep -E "^FAIL|^[0-9]+ failed"
+
+echo "== 5/12 triggers: append-only, audit, locked columns (test_audit.py)"
+python3 test_audit.py | summary
+
+echo "== 6/12 admin procedures: register, permit status, lift ban, alerts (test_admin_procs.py)"
+python3 test_admin_procs.py | summary
+
+echo "== 7/12 caller must match @app_user_id (test_actor_match.py)"
+python3 test_actor_match.py | summary
+
+echo "== 8/12 owner sees only own data (test_owner_isolation.py)"
+python3 test_owner_isolation.py | summary
+
+echo "== 9/12 least privilege with the real accounts, login lookup (test_permissions.py)"
+python3 test_permissions.py | summary
+
+echo "== 10/12 pooled connections do not leak user / transaction (../app/test_connection_reuse.py)"
+python3 ../app/test_connection_reuse.py | summary
+
+echo "== 11/12 crypto: HMAC, AES-GCM, keys, normalization (../app/test_crypto.py)"
+python3 ../app/test_crypto.py | summary
+
+echo "== 12/12 gate simulator smoke run (../sim/gate_simulator.py)"
+fresh
+python3 ../sim/gate_simulator.py --vehicles 60 --guests 15 --requests 1500 --threads 8 \
+  --seed 7 --ephemeral-keys | grep -E "gate calls|PASS|FAIL"

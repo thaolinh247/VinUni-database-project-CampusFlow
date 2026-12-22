@@ -9,8 +9,10 @@ import hashlib
 import itertools
 import os
 import mysql.connector
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), 'app'))
+import config  # noqa: E402  (app/config.py: host / socket / credentials from env or .env)
 
-SOCK = '/var/run/mysqld/mysqld.sock'
 MAIN_IN, MAIN_OUT, SIDE_IN, SIDE_OUT = 1, 2, 3, 4          # lanes from seed_minimal.sql
 STUDENT, TRAINEE, FACULTY_STAFF, VISITOR, DELIVERY = 1, 2, 3, 4, 5
 MOTORCYCLE, CAR = 1, 2
@@ -30,7 +32,7 @@ def H(label):
 
 
 def connect(now=DAY):
-    c = mysql.connector.connect(user='root', unix_socket=SOCK, database='campusflow')
+    c = config.connect()                     # setup account (root by default), see app/config.py
     set_now(c, now)
     return c
 
@@ -66,12 +68,36 @@ def ex(c, sql, args=()):
     return last
 
 
+# Position of the caller's user id in each procedure that checks it against @app_user_id.
+# call() plays the backend: it sets @app_user_id to that argument before the call.
+ACTOR_ARG = {
+    'sp_create_access_code': 0, 'sp_revoke_access_code': 0, 'sp_issue_guest_pass': 0,
+    'sp_issue_permit': 0, 'sp_set_permit_status': 0, 'sp_register_vehicle': 0,
+    'sp_assign_owner': 0, 'sp_transfer_vehicle': 0, 'sp_lift_blacklist': 0,
+    'sp_resolve_alert': 0, 'sp_guard_override_entry': 3, 'sp_guard_override_exit': 3,
+    'sp_owner_vehicles': 0, 'sp_owner_history': 0, 'sp_owner_codes': 0,
+}
+
+
+def set_actor(c, user_id):
+    cur = c.cursor()
+    cur.execute("SET @app_user_id = %s", (user_id,))
+    cur.close()
+
+
 def call(c, proc, *args):
     """Call a procedure; return its OUT values (the trailing None placeholders)."""
-    cur = c.cursor()
-    res = cur.callproc(proc, args)
-    cur.close()
-    c.commit()
+    if proc in ACTOR_ARG:
+        set_actor(c, args[ACTOR_ARG[proc]])
+    try:
+        cur = c.cursor()
+        res = cur.callproc(proc, args)
+        cur.close()
+        c.commit()
+    finally:
+        if proc in ACTOR_ARG:
+            c.rollback()                 # the procedure commits itself; this only ends a failed call
+            set_actor(c, None)           # like the backend: the actor lives for one request only
     return res
 
 

@@ -7,15 +7,14 @@
 -- Conventions
 --   * Raw plates, card UIDs, access codes and phone numbers are NEVER stored.
 --     *_hmac  = keyed HMAC-SHA256 (32 bytes) computed in the app layer, used for lookup
---     *_enc   = ciphertext produced in the app layer: AES-256-GCM with a fresh random
---               12-byte nonce per value, stored as nonce || ciphertext || tag
---               (randomized, so equal plates give different ciphertexts; lookup uses *_hmac)
+--     *_enc   = AES-256-GCM ciphertext produced in the app layer (app/crypto.py):
+--               version(1) | key_id(1) | nonce(12) | ciphertext | tag(16)
 --   * All times are stored as local campus time (Asia/Ho_Chi_Minh, UTC+07:00).
 --   * Statuses hold only states that cannot be derived (no EXPIRED / USED).
 --   * Performance indexes beyond PK / UNIQUE / FK go in indexes.sql
 --     (chosen from the workload with EXPLAIN ANALYZE).
---   * Append-only triggers, scheduled events, roles/grants and procedures
---     live in their own scripts.
+--   * Append-only and audit triggers (triggers.sql), views (views.sql), roles/grants
+--     (roles.sql), procedures and scheduled events live in their own scripts.
 -- =====================================================================
 
 DROP DATABASE IF EXISTS campusflow;
@@ -343,6 +342,10 @@ CREATE TABLE parking_sessions (
 CREATE TABLE gate_events (
   event_id        BIGINT UNSIGNED   NOT NULL AUTO_INCREMENT,
   request_id      VARCHAR(64)       NOT NULL,          -- idempotency key from the gate
+  request_fingerprint BINARY(32)    NULL,              -- SHA-256 of the whole request (procedure, lane,
+                                                     -- plate / card / code HMACs, guard, reason): a retry
+                                                     -- must match it, else REQUEST_CONFLICT. Always set by
+                                                     -- the procedures; NULL only for rows written outside them
   lane_id         SMALLINT UNSIGNED NOT NULL,
   vehicle_id      INT UNSIGNED      NULL,
   session_id      BIGINT UNSIGNED   NULL,
@@ -394,7 +397,8 @@ CREATE TABLE gate_events (
 -- ---------------------------------------------------------------------
 
 -- Anomalies that need a human. One alert per session per type, except
--- MANUAL_OVERRIDE (a session may have an entry and an exit override).
+-- MANUAL_OVERRIDE (a session may have an entry and an exit override) and CODE_LOCKED
+-- (one per locked code; a session may see a second EXIT code locked).
 -- When both session_id and event_id are set, the event must belong to that session
 -- (composite FK; e.g. a DUPLICATE_ENTRY event records the already-open session).
 CREATE TABLE alerts (
@@ -406,8 +410,11 @@ CREATE TABLE alerts (
   created_at        DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   resolved_at       DATETIME(3)     NULL,
   resolved_by       INT UNSIGNED    NULL,
+  -- MANUAL_OVERRIDE and CODE_LOCKED may repeat within one session (entry + exit override;
+  -- a second EXIT code locked while the vehicle is still on campus). Each CODE_LOCKED is
+  -- raised once per code: by the scan that reaches 5 failures, under the vehicle lock.
   dedupe_session_id BIGINT UNSIGNED GENERATED ALWAYS AS
-                      (IF(alert_type = 'MANUAL_OVERRIDE', NULL, session_id)) STORED,
+                      (IF(alert_type IN ('MANUAL_OVERRIDE', 'CODE_LOCKED'), NULL, session_id)) STORED,
   PRIMARY KEY (alert_id),
   UNIQUE KEY uq_alerts_once_per_session (dedupe_session_id, alert_type),
   CONSTRAINT fk_alerts_session FOREIGN KEY (session_id)

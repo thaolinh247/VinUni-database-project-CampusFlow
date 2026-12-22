@@ -14,7 +14,10 @@
 --   Guard (web)
 --     sp_issue_guest_pass
 --   Admin (web)
---     sp_issue_permit, sp_assign_owner, sp_transfer_vehicle
+--     sp_issue_permit, sp_set_permit_status, sp_register_vehicle, sp_assign_owner,
+--     sp_transfer_vehicle, sp_lift_blacklist
+--   Guard / admin (web)
+--     sp_resolve_alert
 --   Owner / guard / admin procedures SIGNAL SQLSTATE '45000' when they refuse,
 --   and nothing is changed (one transaction, rolled back).
 --
@@ -24,12 +27,15 @@
 --     The vehicle row is always locked by PRIMARY KEY (see sp_lock_vehicle_by_plate).
 --   * Time = NOW(3), read once per call. Tests move the clock with SET TIMESTAMP.
 --   * HMACs are computed by the app; no raw plate / card UID / code reaches the DB.
+--   * Every procedure with a user parameter also requires it to equal @app_user_id, which
+--     the backend sets on the connection for the logged-in user (fn_is_app_actor).
 --   * Internal procedures (sp_gate_*_core, sp_code_failed_scan, sp_lock_vehicle_by_plate) are not granted
 --     to any role; the public ones run with SQL SECURITY DEFINER.
 -- =====================================================================
 USE campusflow;
 
 DROP FUNCTION  IF EXISTS fn_user_has_role;
+DROP FUNCTION  IF EXISTS fn_is_app_actor;
 DROP PROCEDURE IF EXISTS sp_code_failed_scan;
 DROP PROCEDURE IF EXISTS sp_lock_vehicle_by_plate;
 DROP PROCEDURE IF EXISTS sp_gate_entry_core;
@@ -44,6 +50,10 @@ DROP PROCEDURE IF EXISTS sp_issue_guest_pass;
 DROP PROCEDURE IF EXISTS sp_issue_permit;
 DROP PROCEDURE IF EXISTS sp_assign_owner;
 DROP PROCEDURE IF EXISTS sp_transfer_vehicle;
+DROP PROCEDURE IF EXISTS sp_register_vehicle;
+DROP PROCEDURE IF EXISTS sp_set_permit_status;
+DROP PROCEDURE IF EXISTS sp_lift_blacklist;
+DROP PROCEDURE IF EXISTS sp_resolve_alert;
 
 DELIMITER //
 
@@ -59,6 +69,17 @@ BEGIN
   RETURN EXISTS (SELECT 1 FROM app_users u JOIN persons p ON p.person_id = u.person_id
                  WHERE u.user_id = p_user_id AND u.role = p_role
                    AND u.is_active AND p.status = 'ACTIVE');
+END//
+
+-- TRUE when the application declared this user as the caller of the request
+-- (SET @app_user_id = <logged-in user> on the connection; docs: security plan §3.4).
+-- Stops a backend bug from acting with another user's id.
+CREATE FUNCTION fn_is_app_actor(p_user_id INT UNSIGNED)
+RETURNS BOOLEAN
+NOT DETERMINISTIC
+READS SQL DATA
+BEGIN
+  RETURN @app_user_id IS NOT NULL AND p_user_id IS NOT NULL AND @app_user_id = p_user_id;
 END//
 
 -- A failed code scan for this vehicle: every code rejection (UNKNOWN_CODE, CODE_MISMATCH,
@@ -164,6 +185,7 @@ BEGIN
   DECLARE v_event_id BIGINT UNSIGNED;
   DECLARE v_new_session BIGINT UNSIGNED DEFAULT NULL;
   DECLARE v_msg TEXT;
+  DECLARE v_fp, v_seen_fp BINARY(32) DEFAULT NULL;   -- request fingerprint
 
   -- Same request_id raced in from two connections: the loser returns the winner's result.
   DECLARE EXIT HANDLER FOR 1062
@@ -171,8 +193,12 @@ BEGIN
     GET STACKED DIAGNOSTICS CONDITION 1 v_msg = MESSAGE_TEXT;
     ROLLBACK;
     SET p_result = NULL;
-    SELECT result, reject_reason, session_id INTO p_result, p_reject_reason, p_session_id
+    SELECT result, reject_reason, session_id, request_fingerprint
+      INTO p_result, p_reject_reason, p_session_id, v_seen_fp
     FROM gate_events WHERE request_id = p_request_id;
+    IF p_result IS NOT NULL AND NOT (v_seen_fp <=> v_fp) THEN   -- same id, other request
+      SET p_result = 'REJECTED', p_reject_reason = 'REQUEST_CONFLICT', p_session_id = NULL;
+    END IF;
     IF p_result IS NULL THEN
       SIGNAL SQLSTATE '23000' SET MESSAGE_TEXT = v_msg;
     END IF;
@@ -184,15 +210,29 @@ BEGIN
   END;
 
   SET p_result = NULL, p_reject_reason = NULL, p_session_id = NULL;
+  -- Fingerprint of everything the gate sent: a retry must send exactly the same request.
+  SET v_fp = UNHEX(SHA2(CONCAT_WS('|', 'IN', p_lane_id,
+      COALESCE(HEX(p_plate_hmac), '-'), COALESCE(HEX(p_card_uid_hmac), '-'),
+      COALESCE(HEX(p_code_hmac), '-'), COALESCE(p_guard_user_id, '-'),
+      COALESCE(p_override_reason, '-')), 256));
 
   -- Idempotent retry (FR6): already processed -> same answer, nothing written.
-  SELECT result, reject_reason, session_id INTO p_result, p_reject_reason, p_session_id
+  -- Same request_id with different content -> REJECTED / REQUEST_CONFLICT, nothing written
+  -- (the id is already taken; the gate must send a new one).
+  SELECT result, reject_reason, session_id, request_fingerprint
+    INTO p_result, p_reject_reason, p_session_id, v_seen_fp
   FROM gate_events WHERE request_id = p_request_id;
+  IF p_result IS NOT NULL AND NOT (v_seen_fp <=> v_fp) THEN   -- same id, other request
+    SET p_result = 'REJECTED', p_reject_reason = 'REQUEST_CONFLICT', p_session_id = NULL;
+  END IF;
 
   IF p_result IS NULL THEN
     IF p_guard_user_id IS NOT NULL THEN
       IF NOT fn_user_has_role(p_guard_user_id, 'GUARD') THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'override: caller is not an active GUARD account';
+      END IF;
+      IF NOT fn_is_app_actor(p_guard_user_id) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'override: caller does not match @app_user_id';
       END IF;
       IF p_override_reason IS NULL OR TRIM(p_override_reason) = '' THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'override: a reason is required';
@@ -215,8 +255,12 @@ BEGIN
     CALL sp_lock_vehicle_by_plate(p_plate_hmac, v_vehicle_id, v_owner_id, v_vtype);
 
     -- a retry that waited on our lock may have been answered meanwhile
-    SELECT result, reject_reason, session_id INTO p_result, p_reject_reason, p_session_id
+    SELECT result, reject_reason, session_id, request_fingerprint
+      INTO p_result, p_reject_reason, p_session_id, v_seen_fp
     FROM gate_events WHERE request_id = p_request_id;
+    IF p_result IS NOT NULL AND NOT (v_seen_fp <=> v_fp) THEN   -- same id, other request
+      SET p_result = 'REJECTED', p_reject_reason = 'REQUEST_CONFLICT', p_session_id = NULL;
+    END IF;
   END IF;
 
   IF p_result IS NOT NULL THEN
@@ -355,14 +399,15 @@ BEGIN
 
     INSERT INTO gate_events
       (request_id, lane_id, vehicle_id, session_id, card_id, code_id, presented_code_id,
-       guest_pass_id, guard_user_id, direction, result, reject_reason, override_reason, event_time)
+       guest_pass_id, guard_user_id, direction, result, reject_reason, override_reason, event_time,
+       request_fingerprint)
     VALUES
       (p_request_id, p_lane_id, v_vehicle_id,
        COALESCE(v_new_session, IF(v_reason = 'DUPLICATE_ENTRY', v_open_session, NULL)),
        v_card_id, IF(v_vehicle_id IS NULL, NULL, v_event_code), v_code_id,
        IF(v_vehicle_id IS NULL, NULL, v_pass_id),
        p_guard_user_id, 'IN', IF(v_reason IS NULL, 'ACCEPTED', 'REJECTED'), v_reason,
-       IF(p_guard_user_id IS NULL, NULL, p_override_reason), v_now);
+       IF(p_guard_user_id IS NULL, NULL, p_override_reason), v_now, v_fp);
     SET v_event_id = LAST_INSERT_ID();
 
     IF v_reason IS NULL AND p_guard_user_id IS NOT NULL THEN
@@ -431,14 +476,19 @@ BEGIN
   DECLARE v_expired_pass BOOLEAN DEFAULT FALSE;
   DECLARE v_event_id BIGINT UNSIGNED;
   DECLARE v_msg TEXT;
+  DECLARE v_fp, v_seen_fp BINARY(32) DEFAULT NULL;   -- request fingerprint
 
   DECLARE EXIT HANDLER FOR 1062
   BEGIN
     GET STACKED DIAGNOSTICS CONDITION 1 v_msg = MESSAGE_TEXT;
     ROLLBACK;
     SET p_result = NULL;
-    SELECT result, reject_reason, session_id INTO p_result, p_reject_reason, p_session_id
+    SELECT result, reject_reason, session_id, request_fingerprint
+      INTO p_result, p_reject_reason, p_session_id, v_seen_fp
     FROM gate_events WHERE request_id = p_request_id;
+    IF p_result IS NOT NULL AND NOT (v_seen_fp <=> v_fp) THEN   -- same id, other request
+      SET p_result = 'REJECTED', p_reject_reason = 'REQUEST_CONFLICT', p_session_id = NULL;
+    END IF;
     IF p_result IS NULL THEN
       SIGNAL SQLSTATE '23000' SET MESSAGE_TEXT = v_msg;
     END IF;
@@ -450,13 +500,26 @@ BEGIN
   END;
 
   SET p_result = NULL, p_reject_reason = NULL, p_session_id = NULL;
-  SELECT result, reject_reason, session_id INTO p_result, p_reject_reason, p_session_id
+  -- Fingerprint of everything the gate sent: a retry must send exactly the same request.
+  SET v_fp = UNHEX(SHA2(CONCAT_WS('|', 'OUT', p_lane_id,
+      COALESCE(HEX(p_plate_hmac), '-'), COALESCE(HEX(p_card_uid_hmac), '-'),
+      COALESCE(HEX(p_code_hmac), '-'), COALESCE(p_guard_user_id, '-'),
+      COALESCE(p_override_reason, '-')), 256));
+  -- Idempotent retry: same answer, nothing written; same id with other content -> REQUEST_CONFLICT.
+  SELECT result, reject_reason, session_id, request_fingerprint
+    INTO p_result, p_reject_reason, p_session_id, v_seen_fp
   FROM gate_events WHERE request_id = p_request_id;
+  IF p_result IS NOT NULL AND NOT (v_seen_fp <=> v_fp) THEN   -- same id, other request
+    SET p_result = 'REJECTED', p_reject_reason = 'REQUEST_CONFLICT', p_session_id = NULL;
+  END IF;
 
   IF p_result IS NULL THEN
     IF p_guard_user_id IS NOT NULL THEN
       IF NOT fn_user_has_role(p_guard_user_id, 'GUARD') THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'override: caller is not an active GUARD account';
+      END IF;
+      IF NOT fn_is_app_actor(p_guard_user_id) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'override: caller does not match @app_user_id';
       END IF;
       IF p_override_reason IS NULL OR TRIM(p_override_reason) = '' THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'override: a reason is required';
@@ -476,8 +539,12 @@ BEGIN
     END IF;
 
     CALL sp_lock_vehicle_by_plate(p_plate_hmac, v_vehicle_id, v_owner_id, v_vtype);
-    SELECT result, reject_reason, session_id INTO p_result, p_reject_reason, p_session_id
+    SELECT result, reject_reason, session_id, request_fingerprint
+      INTO p_result, p_reject_reason, p_session_id, v_seen_fp
     FROM gate_events WHERE request_id = p_request_id;
+    IF p_result IS NOT NULL AND NOT (v_seen_fp <=> v_fp) THEN   -- same id, other request
+      SET p_result = 'REJECTED', p_reject_reason = 'REQUEST_CONFLICT', p_session_id = NULL;
+    END IF;
   END IF;
 
   IF p_result IS NOT NULL THEN
@@ -574,13 +641,14 @@ BEGIN
 
     INSERT INTO gate_events
       (request_id, lane_id, vehicle_id, session_id, card_id, code_id, presented_code_id,
-       guest_pass_id, guard_user_id, direction, result, reject_reason, override_reason, event_time)
+       guest_pass_id, guard_user_id, direction, result, reject_reason, override_reason, event_time,
+       request_fingerprint)
     VALUES
       (p_request_id, p_lane_id, v_vehicle_id, v_session, v_card_id,
        IF(v_vehicle_id IS NULL, NULL, v_event_code), v_code_id,
        IF(p_card_uid_hmac IS NULL AND p_code_hmac IS NULL, v_s_pass, NULL),
        p_guard_user_id, 'OUT', IF(v_reason IS NULL, 'ACCEPTED', 'REJECTED'), v_reason,
-       IF(p_guard_user_id IS NULL, NULL, p_override_reason), v_now);
+       IF(p_guard_user_id IS NULL, NULL, p_override_reason), v_now, v_fp);
     SET v_event_id = LAST_INSERT_ID();
 
     IF v_reason IS NULL AND p_guard_user_id IS NOT NULL THEN
@@ -689,6 +757,9 @@ BEGIN
   IF NOT fn_user_has_role(p_owner_user_id, 'OWNER') THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'access code: caller is not an active OWNER account';
   END IF;
+  IF NOT fn_is_app_actor(p_owner_user_id) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'access code: caller does not match @app_user_id';
+  END IF;
   SELECT person_id INTO v_user_person FROM app_users WHERE user_id = p_owner_user_id;
 
   COMMIT;
@@ -737,6 +808,9 @@ BEGIN
   SET p_revoked = FALSE;
   IF NOT fn_user_has_role(p_owner_user_id, 'OWNER') THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'revoke code: caller is not an active OWNER account';
+  END IF;
+  IF NOT fn_is_app_actor(p_owner_user_id) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'revoke code: caller does not match @app_user_id';
   END IF;
   SELECT person_id INTO v_user_person FROM app_users WHERE user_id = p_owner_user_id;
 
@@ -789,6 +863,9 @@ BEGIN
   SET p_guest_pass_id = NULL, p_vehicle_id = NULL;
   IF NOT fn_user_has_role(p_guard_user_id, 'GUARD') THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'guest pass: caller is not an active GUARD account';
+  END IF;
+  IF NOT fn_is_app_actor(p_guard_user_id) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'guest pass: caller does not match @app_user_id';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM person_types WHERE person_type_id = p_person_type_id
                    AND name IN ('VISITOR', 'DELIVERY')) THEN
@@ -863,6 +940,9 @@ BEGIN
   IF NOT fn_user_has_role(p_admin_user_id, 'ADMIN') THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'permit: caller is not an active ADMIN account';
   END IF;
+  IF NOT fn_is_app_actor(p_admin_user_id) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'permit: caller does not match @app_user_id';
+  END IF;
 
   COMMIT;
   SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
@@ -901,6 +981,9 @@ BEGIN
 
   IF NOT fn_user_has_role(p_admin_user_id, 'ADMIN') THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'assign owner: caller is not an active ADMIN account';
+  END IF;
+  IF NOT fn_is_app_actor(p_admin_user_id) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'assign owner: caller does not match @app_user_id';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM persons p JOIN person_types t ON t.person_type_id = p.person_type_id
                  WHERE p.person_id = p_person_id AND p.status = 'ACTIVE'
@@ -954,6 +1037,9 @@ BEGIN
   IF NOT fn_user_has_role(p_admin_user_id, 'ADMIN') THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'transfer: caller is not an active ADMIN account';
   END IF;
+  IF NOT fn_is_app_actor(p_admin_user_id) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'transfer: caller does not match @app_user_id';
+  END IF;
   IF NOT EXISTS (SELECT 1 FROM persons p JOIN person_types t ON t.person_type_id = p.person_type_id
                  WHERE p.person_id = p_new_owner_id AND p.status = 'ACTIVE'
                    AND t.name NOT IN ('VISITOR', 'DELIVERY')) THEN
@@ -998,6 +1084,208 @@ BEGIN
           JSON_OBJECT('status', 'ACTIVE'), JSON_OBJECT('status', 'RETIRED', 'sold_to_vehicle_id', p_new_vehicle_id)),
          (p_admin_user_id, 'vehicles', p_new_vehicle_id, 'INSERT',
           NULL, JSON_OBJECT('owner_person_id', p_new_owner_id, 'from_vehicle_id', p_vehicle_id));
+  COMMIT;
+END//
+
+-- ---------------------------------------------------------------------
+-- Admin: vehicles, permit status, bans (FR10); alerts (guard / admin)
+-- Same conventions as above: role + @app_user_id check, one transaction, vehicle row
+-- locked first. Procedures that change vehicles / permits write their own audit row
+-- (those tables have no audit trigger); blacklist is audited by its trigger (triggers.sql).
+-- ---------------------------------------------------------------------
+
+-- Register a new vehicle that has an owner. A plate already ACTIVE is refused: an ownerless
+-- (guest) row goes through sp_assign_owner, an owned row through sp_transfer_vehicle.
+-- A banned plate cannot be registered (same rule as transfer and guest passes).
+-- Two concurrent registrations of one plate: UNIQUE(active_plate) lets one through.
+CREATE PROCEDURE sp_register_vehicle(
+  IN  p_admin_user_id   INT UNSIGNED,
+  IN  p_owner_person_id INT UNSIGNED,
+  IN  p_vehicle_type_id TINYINT UNSIGNED,
+  IN  p_plate_hmac      BINARY(32),
+  IN  p_plate_enc       VARBINARY(255),
+  IN  p_plate_masked    VARCHAR(20),
+  OUT p_vehicle_id      INT UNSIGNED)
+SQL SECURITY DEFINER
+BEGIN
+  DECLARE v_now DATETIME(3);
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+
+  SET p_vehicle_id = NULL;
+  IF NOT fn_user_has_role(p_admin_user_id, 'ADMIN') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'register vehicle: caller is not an active ADMIN account';
+  END IF;
+  IF NOT fn_is_app_actor(p_admin_user_id) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'register vehicle: caller does not match @app_user_id';
+  END IF;
+  IF p_plate_hmac IS NULL OR p_plate_enc IS NULL OR p_plate_masked IS NULL THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'register vehicle: plate_hmac, plate_enc and plate_masked are required';
+  END IF;
+
+  COMMIT;
+  SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+  START TRANSACTION;
+  SET v_now = NOW(3);
+
+  IF NOT EXISTS (SELECT 1 FROM persons p JOIN person_types t ON t.person_type_id = p.person_type_id
+                 WHERE p.person_id = p_owner_person_id AND p.status = 'ACTIVE'
+                   AND t.name NOT IN ('VISITOR', 'DELIVERY')) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'register vehicle: owner not found, INACTIVE or VISITOR/DELIVERY';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM vehicle_types WHERE vehicle_type_id = p_vehicle_type_id) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'register vehicle: unknown vehicle type';
+  END IF;
+  IF EXISTS (SELECT 1 FROM vehicles WHERE active_plate = p_plate_hmac FOR UPDATE) THEN
+    SIGNAL SQLSTATE '45000'
+      SET MESSAGE_TEXT = 'register vehicle: plate already ACTIVE; use sp_assign_owner or sp_transfer_vehicle';
+  END IF;
+  IF EXISTS (SELECT 1 FROM blacklist b JOIN vehicles v ON v.vehicle_id = b.vehicle_id
+             WHERE v.plate_hmac = p_plate_hmac AND b.valid_from <= v_now
+               AND (b.valid_until IS NULL OR b.valid_until > v_now)) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'register vehicle: plate is blacklisted';
+  END IF;
+
+  INSERT INTO vehicles (vehicle_type_id, owner_person_id, plate_hmac, plate_enc, plate_masked)
+  VALUES (p_vehicle_type_id, p_owner_person_id, p_plate_hmac, p_plate_enc, p_plate_masked);
+  SET p_vehicle_id = LAST_INSERT_ID();
+  INSERT INTO audit_logs (changed_by, table_name, record_id, action, new_value)
+  VALUES (p_admin_user_id, 'vehicles', p_vehicle_id, 'INSERT',
+          JSON_OBJECT('owner_person_id', p_owner_person_id, 'vehicle_type_id', p_vehicle_type_id,
+                      'plate_masked', p_plate_masked, 'status', 'ACTIVE'));
+  COMMIT;
+END//
+
+-- Suspend, reactivate or revoke a permit. ACTIVE <-> SUSPENDED; ACTIVE / SUSPENDED -> REVOKED;
+-- REVOKED is final (issue a new permit instead). Open sessions are not closed: like any
+-- SUSPENDED / REVOKED credential, the permit is then refused on exit too, and a guard
+-- override lets the vehicle out (ERD: what is checked on entry and on exit).
+CREATE PROCEDURE sp_set_permit_status(
+  IN p_admin_user_id INT UNSIGNED,
+  IN p_permit_id     INT UNSIGNED,
+  IN p_status        VARCHAR(10))
+SQL SECURITY DEFINER
+BEGIN
+  DECLARE v_vehicle INT UNSIGNED DEFAULT NULL;
+  DECLARE v_old VARCHAR(10) DEFAULT NULL;
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+
+  IF NOT fn_user_has_role(p_admin_user_id, 'ADMIN') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'permit status: caller is not an active ADMIN account';
+  END IF;
+  IF NOT fn_is_app_actor(p_admin_user_id) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'permit status: caller does not match @app_user_id';
+  END IF;
+  IF p_status IS NULL OR p_status NOT IN ('ACTIVE', 'SUSPENDED', 'REVOKED') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'permit status: status must be ACTIVE, SUSPENDED or REVOKED';
+  END IF;
+
+  COMMIT;
+  SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+  START TRANSACTION;
+
+  -- lock order: vehicle row, then the permit
+  SELECT vehicle_id INTO v_vehicle FROM permits WHERE permit_id = p_permit_id;
+  IF v_vehicle IS NULL THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'permit status: permit not found';
+  END IF;
+  SELECT vehicle_id INTO v_vehicle FROM vehicles WHERE vehicle_id = v_vehicle FOR UPDATE;
+  SELECT status INTO v_old FROM permits WHERE permit_id = p_permit_id FOR UPDATE;
+
+  IF v_old = 'REVOKED' THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'permit status: a REVOKED permit is final; issue a new permit';
+  END IF;
+  IF v_old = p_status THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'permit status: permit already has this status';
+  END IF;
+
+  UPDATE permits SET status = p_status WHERE permit_id = p_permit_id;
+  INSERT INTO audit_logs (changed_by, table_name, record_id, action, old_value, new_value)
+  VALUES (p_admin_user_id, 'permits', p_permit_id, 'UPDATE',
+          JSON_OBJECT('status', v_old), JSON_OBJECT('status', p_status));
+  COMMIT;
+END//
+
+-- Lift a ban (blacklist rows are never edited directly by admins).
+--   not started yet (valid_from >= now, including one created in the same second) -> DELETE;
+--     ending it at "now" would break CHECK valid_until > valid_from
+--   in force -> valid_until = now (the row stays: it explains past BLACKLISTED rejections)
+--   already over -> refused
+-- p_action returns 'DELETED' or 'ENDED'. Audit rows come from the blacklist triggers.
+-- Blacklist times are DATETIME(0), so "now" is NOW() (whole seconds), not NOW(3).
+CREATE PROCEDURE sp_lift_blacklist(
+  IN  p_admin_user_id INT UNSIGNED,
+  IN  p_blacklist_id  INT UNSIGNED,
+  OUT p_action        VARCHAR(10))
+SQL SECURITY DEFINER
+BEGIN
+  DECLARE v_now DATETIME;
+  DECLARE v_vehicle INT UNSIGNED DEFAULT NULL;
+  DECLARE v_from, v_until DATETIME;
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+
+  SET p_action = NULL;
+  IF NOT fn_user_has_role(p_admin_user_id, 'ADMIN') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'lift ban: caller is not an active ADMIN account';
+  END IF;
+  IF NOT fn_is_app_actor(p_admin_user_id) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'lift ban: caller does not match @app_user_id';
+  END IF;
+
+  COMMIT;
+  SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+  START TRANSACTION;
+  SET v_now = NOW();
+
+  SELECT vehicle_id INTO v_vehicle FROM blacklist WHERE blacklist_id = p_blacklist_id;
+  IF v_vehicle IS NULL THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'lift ban: ban not found';
+  END IF;
+  SELECT vehicle_id INTO v_vehicle FROM vehicles WHERE vehicle_id = v_vehicle FOR UPDATE;
+  SELECT valid_from, valid_until INTO v_from, v_until
+  FROM blacklist WHERE blacklist_id = p_blacklist_id FOR UPDATE;
+
+  IF v_until IS NOT NULL AND v_until <= v_now THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'lift ban: ban is already over';
+  END IF;
+  IF v_from >= v_now THEN
+    DELETE FROM blacklist WHERE blacklist_id = p_blacklist_id;
+    SET p_action = 'DELETED';
+  ELSE
+    UPDATE blacklist SET valid_until = v_now WHERE blacklist_id = p_blacklist_id;
+    SET p_action = 'ENDED';
+  END IF;
+  COMMIT;
+END//
+
+-- Guard or admin marks an alert as handled. Only once: a resolved alert keeps its resolver.
+CREATE PROCEDURE sp_resolve_alert(
+  IN p_user_id  INT UNSIGNED,
+  IN p_alert_id BIGINT UNSIGNED)
+SQL SECURITY DEFINER
+BEGIN
+  DECLARE v_found BIGINT UNSIGNED DEFAULT NULL;
+  DECLARE v_resolved DATETIME(3) DEFAULT NULL;
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+
+  IF NOT (fn_user_has_role(p_user_id, 'GUARD') OR fn_user_has_role(p_user_id, 'ADMIN')) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'resolve alert: caller is not an active GUARD or ADMIN account';
+  END IF;
+  IF NOT fn_is_app_actor(p_user_id) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'resolve alert: caller does not match @app_user_id';
+  END IF;
+
+  COMMIT;
+  SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+  START TRANSACTION;
+  SELECT alert_id, resolved_at INTO v_found, v_resolved
+  FROM alerts WHERE alert_id = p_alert_id FOR UPDATE;
+  IF v_found IS NULL THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'resolve alert: alert not found';
+  END IF;
+  IF v_resolved IS NOT NULL THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'resolve alert: already resolved';
+  END IF;
+  UPDATE alerts SET resolved_at = NOW(3), resolved_by = p_user_id WHERE alert_id = p_alert_id;
   COMMIT;
 END//
 

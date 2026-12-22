@@ -1,6 +1,9 @@
 import re, sys, mysql.connector
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), 'app'))
+import config  # noqa: E402  (app/config.py: host / socket / credentials from env or .env)
 src = open(sys.argv[1]).read()
-conn = mysql.connector.connect(user='root', unix_socket='/var/run/mysqld/mysqld.sock', database='campusflow', autocommit=True)
+conn = config.connect(autocommit=True)
 cur = conn.cursor()
 # split into statements: a statement ends at ';' followed by optional comment then newline
 stmts, buf = [], []

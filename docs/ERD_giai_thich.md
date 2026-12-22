@@ -247,7 +247,7 @@ Ghi **mọi** lần xe đến cổng, kể cả bị từ chối. Chỉ được
 | alert_type | Loại cảnh báo |
 | created_at | Lúc tạo |
 | resolved_at | Lúc xử lý xong |
-| dedupe_session_id | Cột tự tính để mỗi lượt gửi xe có tối đa 1 cảnh báo mỗi loại (riêng MANUAL_OVERRIDE được nhiều lần) |
+| dedupe_session_id | Cột tự tính để mỗi lượt gửi xe có tối đa 1 cảnh báo mỗi loại (riêng MANUAL_OVERRIDE và CODE_LOCKED được nhiều lần: mỗi mã bị khoá sinh 1 cảnh báo, một lượt gửi xe có thể có 2 mã EXIT bị khoá) |
 
 #### AUDIT_LOG — Lịch sử admin sửa dữ liệu
 
