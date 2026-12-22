@@ -237,7 +237,7 @@ python3 sql/to_dbml.py      # docs/erd/campusflow.dbml
 
 | Member | Role | Responsibilities |
 |---|---|---|
-| Nguyen Minh Quyen | Team Lead & Database Architect | Requirements, ERD, normalization, DDL, entry/exit stored procedures |
+| Nguyen Minh Quyen | Database Architect | Requirements, ERD, normalization, DDL, entry/exit stored procedures |
 | Huynh Le Hoang Ngoc | Security & Testing | MySQL roles and grants, hashing and encryption, triggers, gate simulator, integrity and concurrency tests |
 | Pham Thao Linh | Analytics & Performance | Synthetic data, views, window-function reports, indexing, `EXPLAIN` benchmarks |
 | Le Hai Ngoc | Web Developer | Flask backend, role-based login, CRUD pages, owner pages, dashboard |
