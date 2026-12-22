@@ -20,7 +20,7 @@ Dec 20-22 (branch `feature/security-testing`), what changed, and what is still o
 | Roles and grants | `sql/roles.sql`, `sql/create_accounts.py` | **new**; five least-privilege roles and login accounts |
 | Application layer | `app/config.py`, `app/crypto.py`, `app/db.py` | **new**; connection settings, HMAC / AES-GCM, pooled connections per role |
 | Gate simulator | `sim/gate_simulator.py` | **new**; multi-threaded gate traffic through the real procedures |
-| Tests | `sql/run_all_tests.sh` (12 suites) | 233 automated checks + a simulator run, all passing on MySQL 8.0.46 (over the socket and over TCP) |
+| Tests | `sql/run_all_tests.sh` (12 suites) | 234 automated checks + a simulator run, all passing on MySQL 8.0.46 (over the socket and over TCP) |
 | Web app (Flask) | — | not started; `app/db.py` and `app/crypto.py` are ready for it |
 | Scheduled events (FR13) | — | not started, no owner yet |
 | Indexes / benchmark | — | not started; the simulator can generate 10k / 100k gate events |
@@ -76,6 +76,7 @@ guards see masked plates (`30A-***45`). Missing or reused keys stop the app at s
 |---|---|---|
 | A second EXIT code locked in the same visit hit `UNIQUE(dedupe_session_id, alert_type)` | the 5th failed scan errored and rolled back, so the code was never locked (unlimited guesses) and the scan was not logged | `CODE_LOCKED` may repeat per session (`schema.sql`); still one alert per code |
 | Same `request_id` reused for a different request | the old answer was replayed: a different vehicle got `ACCEPTED` (barrier opens) without a session | `gate_events.request_fingerprint`; a mismatch returns `REJECTED / REQUEST_CONFLICT` and writes nothing |
+| `sp_register_vehicle` locked through the `active_plate` index, in the opposite order to a sale | deadlock (error 1213) when a sale and a registration of the same plate raced; data stayed correct | the vehicle row is locked first, by primary key, with `sp_lock_vehicle_by_plate` (test C14) |
 
 **Schema changes** (`schema.sql`; rebuild your database):
 - new column `gate_events.request_fingerprint BINARY(32) NULL`
@@ -85,7 +86,7 @@ guards see masked plates (`30A-***45`). Missing or reused keys stop the app at s
 - `procedures.sql`: `@app_user_id` check in every procedure with a user parameter; the two gate fixes; four new procedures at the end
 - `proc_testlib.py`: `call()` sets and clears `@app_user_id` like the backend; connection settings from `app/config.py`
 - `test_procedures.py`: R5b now expects a VISITOR person to be refused by the trigger; new P6b, R9d
-- `test_concurrency_procs.py`: new C13
+- `test_concurrency_procs.py`: new C13, C14
 - `run_tests.py`, `test_concurrency_db.py`, `schema_doc.py`, `to_dbml.py`: no hard-coded socket
 
 **Portability.** All scripts read connection settings from `app/config.py`

@@ -72,6 +72,7 @@ Every test also checks the log: exactly one `gate_events` row per request_id, wi
 | C10 | Two wrong scans at the same instant when failed_attempts = 4 | failed_attempts ends at 5, code revoked once, exactly one CODE_LOCKED alert |
 | C11 | sp_transfer_vehicle and sp_entry for the same vehicle at the same instant | Either entry wins and transfer is refused (open session), or transfer wins and entry finds the new row; never an open session on a RETIRED row |
 | C13 | Two different requests with the same request_id at the same instant | One is processed, the other gets REQUEST_CONFLICT; one gate_events row, one session (Dec 22) |
+| C14 | sp_transfer_vehicle and sp_register_vehicle for the same plate at the same instant | Sale succeeds, registration refused (plate already ACTIVE); no deadlock; one ACTIVE row, owned by the buyer (Dec 22) |
 | C12 | Overstay / expired-pass scheduled event runs while the vehicle exits | No OVERSTAY / EXPIRED_PASS alert for a session already closed; no deadlock (event locks vehicle → session like the procedures) |
 
 Lock order for every writer, procedures and scheduled events alike: vehicle row first, then session, then code / permit / pass. C1–C12 run through the gate simulator (many threads, many rounds) and check the invariants after each round.

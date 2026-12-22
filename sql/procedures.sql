@@ -1109,6 +1109,8 @@ CREATE PROCEDURE sp_register_vehicle(
 SQL SECURITY DEFINER
 BEGIN
   DECLARE v_now DATETIME(3);
+  DECLARE v_vehicle, v_owner INT UNSIGNED DEFAULT NULL;
+  DECLARE v_vtype TINYINT UNSIGNED;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
 
   SET p_vehicle_id = NULL;
@@ -1127,6 +1129,10 @@ BEGIN
   START TRANSACTION;
   SET v_now = NOW(3);
 
+  -- First lock of the transaction, by PRIMARY KEY like every other writer: locking through
+  -- the active_plate index deadlocked with sp_transfer_vehicle (test C14).
+  CALL sp_lock_vehicle_by_plate(p_plate_hmac, v_vehicle, v_owner, v_vtype);
+
   IF NOT EXISTS (SELECT 1 FROM persons p JOIN person_types t ON t.person_type_id = p.person_type_id
                  WHERE p.person_id = p_owner_person_id AND p.status = 'ACTIVE'
                    AND t.name NOT IN ('VISITOR', 'DELIVERY')) THEN
@@ -1135,7 +1141,7 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM vehicle_types WHERE vehicle_type_id = p_vehicle_type_id) THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'register vehicle: unknown vehicle type';
   END IF;
-  IF EXISTS (SELECT 1 FROM vehicles WHERE active_plate = p_plate_hmac FOR UPDATE) THEN
+  IF v_vehicle IS NOT NULL THEN
     SIGNAL SQLSTATE '45000'
       SET MESSAGE_TEXT = 'register vehicle: plate already ACTIVE; use sp_assign_owner or sp_transfer_vehicle';
   END IF;
