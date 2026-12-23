@@ -8,6 +8,7 @@ request_id, with the expected result and reject_reason.
 Run on a fresh database:
   mysql -u root < schema.sql && mysql -u root < seed_minimal.sql
   mysql -u root campusflow < procedures.sql
+  mysql -u root campusflow < views.sql          (R32 reads sp_owner_codes)
   python3 test_procedures.py
 """
 import sys
@@ -674,14 +675,41 @@ def _(c):
     gate(c, override_exit, MAIN_OUT, r.plate, g, want='ACCEPTED')        # the way out
 
 
-@test('R32 expired code already revoked by the cleanup event: still CODE_EXPIRED')
+def owner_code_state(c, r, code_id):
+    """The state sp_owner_codes shows the owner for one code."""
+    set_actor(c, r.user)
+    try:
+        cur = c.cursor()
+        cur.callproc('sp_owner_codes', (r.user,))
+        rows = [dict(zip(rs.column_names, row)) for rs in cur.stored_results() for row in rs.fetchall()]
+        cur.close()
+    finally:
+        c.rollback()
+        set_actor(c, None)
+    return {row['code_id']: row['state'] for row in rows}[code_id]
+
+
+@test('R32 expired code revoked later (cleanup event, new code): EXPIRED at the gate and for the owner')
 def _(c):
+    r = registered(c)
+    old_id, old = new_code(c, r, 'ENTRY')                    # expires 11:00
+    set_now(c, '2026-12-21 11:10:00')
+    new_id, new = new_code(c, r, 'ENTRY')                    # revokes the old one after it expired
+    eq(owner_code_state(c, r, old_id), 'EXPIRED', 'owner sees the replaced expired code')
+    gate(c, entry, MAIN_IN, r.plate, code=old, want='REJECTED', reason='CODE_EXPIRED')
+    call(c, 'sp_revoke_access_code', r.user, new_id, None)   # revoked while still valid
+    set_now(c, '2026-12-21 12:30:00')                        # REVOKED also after its expiry time
+    eq(owner_code_state(c, r, new_id), 'REVOKED', 'owner sees the cancelled code')
+    gate(c, entry, MAIN_IN, r.plate, code=new, want='REJECTED', reason='CODE_REVOKED')
+
+    set_now(c, DAY)
     r = registered(c)
     gate(c, entry, MAIN_IN, r.plate, card=r.card, want='ACCEPTED')
     code_id, tok = new_code(c, r, 'EXIT')
     set_now(c, '2026-12-21 11:05:00')
     ex(c, "UPDATE access_codes SET revoked_at = NOW(3) WHERE code_id=%s", (code_id,))   # what the event will do
     gate(c, exit_, MAIN_OUT, r.plate, code=tok, want='REJECTED', reason='CODE_EXPIRED')
+    eq(owner_code_state(c, r, code_id), 'EXPIRED', 'owner sees the code the event revoked')
 
 
 # =====================================================================

@@ -1,7 +1,7 @@
 # CampusFlow — ERD v3.3 & relational schema (Dec 23)
 
 Source of truth: `sql/schema.sql`. The "Schema" section below is generated from the live database by `schema_doc.py`, so it matches the SQL exactly; regenerate it after every schema change.
-Tests on MySQL 8.4.2, 8.0.46 and 26.10.0: `test_constraints.sql` (run with `sql/run_tests.py`) — all 37 expected rejections fire on the intended constraint or trigger (checked by error number and name); `test_concurrency_db.py` — two threads racing on the same vehicle's entry and on the same EXIT code, exactly one wins in 20/20 rounds each. Procedures: `sql/procedures.sql` (section "Procedures" below); `test_procedures.py` (58 checks) and `test_concurrency_procs.py` (18 race scenarios) pass, see `docs/test_plan.md`.
+Tests on MySQL 8.4.2 and 8.0.46: `test_constraints.sql` (run with `sql/run_tests.py`) — all 37 expected rejections fire on the intended constraint or trigger (checked by error number and name); `test_concurrency_db.py` — two threads racing on the same vehicle's entry and on the same EXIT code, exactly one wins in 20/20 rounds each. Procedures: `sql/procedures.sql` (section "Procedures" below); `test_procedures.py` (58 checks) and `test_concurrency_procs.py` (18 race scenarios) pass, see `docs/test_plan.md`.
 Diagrams: `docs/erd/campusflow_physical_erd.png` (physical ERD), `docs/erd/campusflow.dbml` (DBML source; the PNG is drawn from it by `docs/erd/figures/erd_physical.py`). 17 entities, 36 relationships. Policy choice: `policy_select.sql` (reference query, tested).
 
 ## Schema (generated; _pk_ = primary key, types without UNSIGNED, no NULL mark = NOT NULL)

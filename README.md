@@ -83,7 +83,7 @@ The campus already uses license plate recognition (LPR) cameras. This project do
 
 ---
 
-## 🧱 Database Design (ERD v3.2)
+## 🧱 Database Design (ERD v3.3)
 
 Full design: relational schema, constraints, column semantics, normalization and business rules in [`docs/ERD_schema.md`](docs/ERD_schema.md); explanation in Vietnamese in [`docs/ERD_giai_thich.md`](docs/ERD_giai_thich.md).
 Physical ERD: [`docs/erd/campusflow_physical_erd.png`](docs/erd/campusflow_physical_erd.png) (DBML source for dbdiagram.io: [`docs/erd/campusflow.dbml`](docs/erd/campusflow.dbml)). Report figures (overview and details by group): [`docs/erd/figures/`](docs/erd/figures/).
@@ -162,7 +162,7 @@ Relationships (summary):
     ├── roles.sql              # MySQL roles r_guard, r_owner, r_admin, r_analyst, r_auth and their grants
     ├── create_accounts.py     # creates the cf_* login accounts from .env and gives each its role
     ├── policy_select.sql      # reference query for choosing the access policy
-    ├── test_constraints.sql   # constraint smoke tests (40 expected rejections)
+    ├── test_constraints.sql   # constraint smoke tests (37 expected rejections)
     ├── run_tests.py           # runs test_constraints.sql and reports PASS / FAIL
     ├── test_concurrency_db.py # DB-level race tests (same vehicle, same EXIT code)
     ├── test_procedures.py     # procedure tests (test plan P, R, Q, T)
@@ -183,7 +183,7 @@ Relationships (summary):
 
 ## ▶️ How to Run
 
-Requirements: MySQL 8.4 LTS (≥ 8.0.18; all tests pass on 8.4.2, 8.0.46 and 26.10.0) and Python 3.
+Requirements: MySQL 8.4 LTS (≥ 8.0.18; all tests pass on 8.4.2 and 8.0.46) and Python 3.
 
 ```bash
 pip install -r requirements.txt
@@ -200,12 +200,14 @@ mysql -u root -p campusflow < sql/views.sql
 mysql -u root -p campusflow < sql/roles.sql
 python3 sql/create_accounts.py   # cf_guard, cf_owner, cf_admin, cf_analyst, cf_auth from .env
 
-# 2. All tests (drops and rebuilds `campusflow`; creates and drops the cf_* accounts)
+# 2. All tests (drops and rebuilds `campusflow`; replaces the cf_* accounts, then restores them from .env)
 MYSQL="mysql -u root -p" bash sql/run_all_tests.sh
 
 # 3. Gate simulator (keys from .env; --ephemeral-keys for throwaway keys)
 python3 sim/gate_simulator.py --vehicles 200 --guests 40 --requests 10000 --threads 8
 ```
+
+`--seed N` repeats the same plates and cards, so with the keys from `.env` a second run with the same seed needs a clean database (step 1 again); otherwise it stops with a `Duplicate entry` error. Without `--seed`, or with `--ephemeral-keys`, no reset is needed.
 
 The MySQL server must run in campus local time (`time_zone = '+07:00'`, see the conventions in `schema.sql`); access policies compare `NOW()` with local opening hours.
 

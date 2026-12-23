@@ -1,5 +1,5 @@
 -- =====================================================================
--- CampusFlow — read paths for the web roles (ERD v3.2)
+-- CampusFlow — read paths for the web roles (ERD v3.3)
 -- Run after procedures.sql and triggers.sql, then run roles.sql again
 -- (this file drops and recreates its views / procedures, which drops their grants):
 --   mysql -u root campusflow < views.sql
@@ -205,6 +205,7 @@ BEGIN
 END//
 
 -- Codes of the caller's ACTIVE vehicles, newest first (never the code HMAC).
+-- state follows the gate: a code revoked after it had expired is EXPIRED, not REVOKED (test R32).
 CREATE PROCEDURE sp_owner_codes(IN p_owner_user_id INT UNSIGNED)
 SQL SECURITY DEFINER
 READS SQL DATA
@@ -217,7 +218,7 @@ BEGIN
   END IF;
   SELECT a.code_id, v.vehicle_id, v.plate_masked, a.code_type, a.created_at, a.expires_at,
          CASE WHEN a.used_at IS NOT NULL THEN 'USED'
-              WHEN a.revoked_at IS NOT NULL THEN 'REVOKED'
+              WHEN a.revoked_at < a.expires_at THEN 'REVOKED'
               WHEN a.expires_at <= NOW(3) THEN 'EXPIRED'
               ELSE 'VALID' END AS state
   FROM app_users u
