@@ -17,7 +17,7 @@
 --              Never writes vehicles, permits, sessions, codes, passes or the logs directly.
 --   r_analyst  analytical views only.
 --   r_auth     sp_auth_lookup only (login, before the role is known).
--- Internal procedures (sp_gate_*_core, sp_code_failed_scan, sp_lock_vehicle_by_plate) and
+-- Internal procedures (sp_gate_*_core, sp_lock_vehicle_by_plate) and
 -- the helper functions are granted to nobody: the public procedures and triggers run with
 -- their definer's rights.
 -- Triggers (triggers.sql) repeat the column rules, because root is not limited by grants.

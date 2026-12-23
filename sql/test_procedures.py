@@ -41,7 +41,7 @@ def eq(got, want, what):
 def logged(c, rid_or_none=None, *, vehicle=None, last=None):
     """The gate_events rows of a vehicle (newest last)."""
     return q(c, "SELECT request_id, result, reject_reason, lane_id, session_id, card_id, code_id, "
-                "presented_code_id, guest_pass_id, guard_user_id, direction FROM gate_events "
+                "guest_pass_id, guard_user_id, direction FROM gate_events "
                 "WHERE vehicle_id = %s ORDER BY event_id", (vehicle,))
 
 
@@ -82,9 +82,9 @@ def session_row(c, sid):
 
 
 def code_row(c, code_id):
-    rows = q(c, "SELECT used_at, revoked_at, failed_attempts, valid_flag FROM access_codes WHERE code_id = %s",
+    rows = q(c, "SELECT used_at, revoked_at, valid_flag FROM access_codes WHERE code_id = %s",
              (code_id,))
-    return dict(zip(('used', 'revoked', 'attempts', 'valid'), rows[0]))
+    return dict(zip(('used', 'revoked', 'valid'), rows[0]))
 
 
 # =====================================================================
@@ -353,7 +353,6 @@ def _(c):
     code_id, tok = new_code(c, r, 'ENTRY')
     set_now(c, '2026-12-21 11:00:00')                       # exactly 1 h later: expired (end exclusive)
     gate(c, entry, MAIN_IN, r.plate, code=tok, want='REJECTED', reason='CODE_EXPIRED')
-    eq(code_row(c, code_id)['attempts'], 1, 'an expired code counts as a failed scan')
 
 
 @test('R8 code of vehicle B shown with plate of vehicle A')
@@ -362,78 +361,31 @@ def _(c):
     a_code, _ = new_code(c, a, 'ENTRY')
     b_code, b_tok = new_code(c, b, 'ENTRY')
     _, _, _, rid = gate(c, entry, MAIN_IN, a.plate, code=b_tok, want='REJECTED', reason='CODE_MISMATCH')
-    ev = q(c, "SELECT vehicle_id, presented_code_id, code_id FROM gate_events WHERE request_id=%s", (rid,))[0]
-    eq(ev, (a.vehicle, b_code, None), 'logged with A, presented B code, code_id NULL')
-    eq(code_row(c, a_code)['attempts'], 1, "counts as a failed scan for A's code")
-    eq(code_row(c, b_code)['attempts'], 0, "B's code untouched")
+    ev = q(c, "SELECT vehicle_id, code_id FROM gate_events WHERE request_id=%s", (rid,))[0]
+    eq(ev, (a.vehicle, None), 'logged with A, code_id NULL')
+    eq((code_row(c, a_code)['valid'], code_row(c, b_code)['valid']), (1, 1), 'both codes untouched')
 
 
-@test('R9 5 failed scans for one vehicle')
+@test('R9 unusable codes: each rejected for its own reason; the valid code keeps working')
 def _(c):
-    r = registered(c)
-    code_id, tok = new_code(c, r, 'ENTRY')
-    for i in range(5):
+    r, other = registered(c), registered(c)
+    _, other_tok = new_code(c, other, 'ENTRY')
+    _, old_tok = new_code(c, r, 'ENTRY')
+    code_id, tok = new_code(c, r, 'ENTRY')                    # revokes the old one
+    for _i in range(6):                                       # no lock-out: a stranger cannot disable a code
         gate(c, entry, MAIN_IN, r.plate, code=H(uid('wrong')), want='REJECTED', reason='UNKNOWN_CODE')
-    cr = code_row(c, code_id)
-    check(cr['attempts'] == 5 and cr['revoked'] is not None, f'locked: {cr}')
-    eq(alerts(c, 'CODE_LOCKED', vehicle=r.vehicle), 1, 'one CODE_LOCKED alert')
-    gate(c, entry, MAIN_IN, r.plate, code=tok, want='REJECTED', reason='CODE_LOCKED')
-    gate(c, entry, MAIN_IN, r.plate, code=H(uid('wrong')), want='REJECTED', reason='UNKNOWN_CODE')
-    eq(alerts(c, 'CODE_LOCKED', vehicle=r.vehicle), 1, 'still one alert')
-    gate(c, entry, MAIN_IN, r.plate, card=r.card, want='ACCEPTED')
-
-
-@test('R9b 5 scans of an expired code lock it; 5 scans of a used code lock the new valid code')
-def _(c):
-    r = registered(c)
-    code_id, tok = new_code(c, r, 'ENTRY')
-    set_now(c, '2026-12-21 11:00:00')
-    for _ in range(5):
-        gate(c, entry, MAIN_IN, r.plate, code=tok, want='REJECTED', reason='CODE_EXPIRED')
-    cr = code_row(c, code_id)
-    check(cr['attempts'] == 5 and cr['revoked'] is not None, f'expired code locked: {cr}')
-    eq(alerts(c, 'CODE_LOCKED', vehicle=r.vehicle), 1, 'CODE_LOCKED after 5 expired scans')
-    gate(c, entry, MAIN_IN, r.plate, code=tok, want='REJECTED', reason='CODE_LOCKED')
-
-    r2 = registered(c)
-    used_id, used_tok = new_code(c, r2, 'ENTRY')
-    gate(c, entry, MAIN_IN, r2.plate, code=used_tok, want='ACCEPTED')
-    set_now(c, '2026-12-21 11:10:00')
-    gate(c, exit_, MAIN_OUT, r2.plate, card=r2.card, want='ACCEPTED')
-    new_id, new_tok = new_code(c, r2, 'ENTRY')
-    for _ in range(5):
-        gate(c, entry, MAIN_IN, r2.plate, code=used_tok, want='REJECTED', reason='CODE_USED')
-    cr = code_row(c, new_id)
-    check(cr['attempts'] == 5 and cr['revoked'] is not None, f'new valid code locked: {cr}')
-    eq(alerts(c, 'CODE_LOCKED', vehicle=r2.vehicle), 1, 'CODE_LOCKED after 5 used-code scans')
-    gate(c, entry, MAIN_IN, r2.plate, code=new_tok, want='REJECTED', reason='CODE_LOCKED')
-    gate(c, entry, MAIN_IN, r2.plate, card=r2.card, want='ACCEPTED')
-
-
-@test('R9c 5 scans of a revoked code / of a wrong-type code lock the vehicle\'s valid code')
-def _(c):
-    r = registered(c)
-    old_id, old_tok = new_code(c, r, 'ENTRY')
-    new_id, new_tok = new_code(c, r, 'ENTRY')                 # old one revoked by the new one
-    for _ in range(5):
-        gate(c, entry, MAIN_IN, r.plate, code=old_tok, want='REJECTED', reason='CODE_REVOKED')
-    cr = code_row(c, new_id)
-    check(cr['attempts'] == 5 and cr['revoked'] is not None, f'locked by revoked-code scans: {cr}')
-    eq(alerts(c, 'CODE_LOCKED', vehicle=r.vehicle), 1, 'CODE_LOCKED')
-
-    r2 = registered(c)
-    gate(c, entry, MAIN_IN, r2.plate, card=r2.card, want='ACCEPTED')
-    exit_id, exit_tok = new_code(c, r2, 'EXIT')
-    for _ in range(5):                                         # EXIT code at an entry: wrong type
-        gate(c, entry, MAIN_IN, r2.plate, code=exit_tok, want='REJECTED', reason='DUPLICATE_ENTRY')
-    eq(code_row(c, exit_id)['attempts'], 0, 'DUPLICATE_ENTRY is decided before the code: not a code failure')
-    gate(c, exit_, MAIN_OUT, r2.plate, card=r2.card, want='ACCEPTED')
-    entry_id, entry_tok = new_code(c, r2, 'ENTRY')
-    for _ in range(5):
-        gate(c, entry, MAIN_IN, r2.plate, code=exit_tok, want='REJECTED', reason='CODE_WRONG_TYPE')
-    cr = code_row(c, entry_id)
-    check(cr['attempts'] == 5 and cr['revoked'] is not None, f'locked by wrong-type scans: {cr}')
-    eq(alerts(c, 'CODE_LOCKED', vehicle=r2.vehicle), 1, 'CODE_LOCKED')
+    gate(c, entry, MAIN_IN, r.plate, code=other_tok, want='REJECTED', reason='CODE_MISMATCH')
+    gate(c, entry, MAIN_IN, r.plate, code=old_tok, want='REJECTED', reason='CODE_REVOKED')
+    eq(code_row(c, code_id), {'used': None, 'revoked': None, 'valid': 1}, 'valid code untouched')
+    _, _, sid, _ = gate(c, entry, MAIN_IN, r.plate, code=tok, want='ACCEPTED')
+    gate(c, exit_, MAIN_OUT, r.plate, code=tok, want='REJECTED', reason='CODE_WRONG_TYPE')
+    for _i in range(6):
+        gate(c, exit_, MAIN_OUT, r.plate, code=H(uid('wrong')), want='REJECTED', reason='UNKNOWN_CODE')
+    _, out = new_code(c, r, 'EXIT')
+    gate(c, exit_, MAIN_OUT, r.plate, code=out, want='ACCEPTED')
+    set_now(c, '2026-12-21 10:10:00')
+    gate(c, entry, MAIN_IN, r.plate, code=tok, want='REJECTED', reason='CODE_USED')
+    gate(c, entry, MAIN_IN, r.plate, code=out, want='REJECTED', reason='CODE_WRONG_TYPE')
 
 
 @test('R10 EXIT code from session S1 used in S2')
@@ -820,23 +772,6 @@ def _(c):
     eq(q1(c, "SELECT COUNT(*) FROM parking_sessions WHERE vehicle_id=%s", (other.vehicle,)), 0,
        'the other vehicle did not get in')
     eq(entry(c, MAIN_IN, r.plate, card=r.card, rid=rid), first, 'the identical retry still replays')
-
-
-@test('R9d a second EXIT code locked in the same session: scan logged, code locked, second alert')
-def _(c):
-    r = registered(c)
-    gate(c, entry, MAIN_IN, r.plate, card=r.card, want='ACCEPTED')
-    sid = q1(c, "SELECT session_id FROM parking_sessions WHERE vehicle_id=%s AND exit_time IS NULL", (r.vehicle,))
-    codes = []
-    for _round in range(2):
-        code_id, _tok = new_code(c, r, 'EXIT')
-        codes.append(code_id)
-        for _i in range(5):
-            gate(c, exit_, MAIN_OUT, r.plate, code=H(uid('wrong')), want='REJECTED')   # logged every time
-        eq(q(c, "SELECT failed_attempts, valid_flag FROM access_codes WHERE code_id=%s", (code_id,)),
-           [(5, None)], f'code {code_id} locked')
-    eq(q1(c, "SELECT COUNT(*) FROM alerts WHERE session_id=%s AND alert_type='CODE_LOCKED'", (sid,)), 2,
-       'one CODE_LOCKED per locked code')
 
 
 @test('X2 time = arrival of the request: an exit that arrived before the entry committed ends at entry_time')

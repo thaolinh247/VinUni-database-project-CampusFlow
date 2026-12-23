@@ -76,7 +76,6 @@ Table access_codes {
   code_hmac binary(32) [not null, unique]
   created_at datetime(3) [not null]
   expires_at datetime(3) [not null]
-  failed_attempts tinyint [not null]
   used_at datetime(3)
   revoked_at datetime(3)
   valid_flag tinyint [note: 'GENERATED: if(((used_at is null) and (revoked_at is null)),1,NULL)']
@@ -88,7 +87,6 @@ Table access_codes {
 
 CHECK:
 - (expires_at > created_at)
-- (failed_attempts between 0 and 5)
 - ((used_at is null) or (revoked_at is null))'''
 }
 
@@ -199,7 +197,6 @@ Table gate_events {
   session_id bigint
   card_id int
   code_id int
-  presented_code_id int
   guest_pass_id int
   guard_user_id int
   direction "enum('IN','OUT')" [not null]
@@ -212,10 +209,9 @@ Table gate_events {
     (accepted_session_id, direction) [unique, name: 'uq_gate_events_accepted_once']
     (event_id, session_id) [unique, name: 'uq_gate_events_id_session']
   }
-  Note: '''Every gate request, accepted or rejected. Append-only. presented_code_id = code scanned; code_id = same code only if it belongs to the vehicle. guard_user_id = guard who made an override.
+  Note: '''Every gate request, accepted or rejected. Append-only. code_id = code scanned, only if it belongs to the vehicle. guard_user_id = guard who made an override.
 
 CHECK:
-- ((code_id is null) or ((presented_code_id is not null) and (code_id = presented_code_id)))
 - ((vehicle_id is not null) or ((session_id is null) and (code_id is null) and (guest_pass_id is null)))
 - ((guard_user_id is null) = (override_reason is null))
 - ((result = 'REJECTED') = (reject_reason is not null))'''
@@ -225,15 +221,15 @@ Table alerts {
   alert_id bigint [pk, increment]
   session_id bigint
   event_id bigint
-  alert_type "enum('DUPLICATE_ENTRY','EXIT_WITHOUT_SESSION','OVERSTAY','EXPIRED_PASS','CODE_LOCKED','BLACKLIST_HIT','MANUAL_OVERRIDE')" [not null]
+  alert_type "enum('DUPLICATE_ENTRY','EXIT_WITHOUT_SESSION','OVERSTAY','EXPIRED_PASS','BLACKLIST_HIT','MANUAL_OVERRIDE')" [not null]
   created_at datetime(3) [not null]
   resolved_at datetime(3)
   resolved_by int
-  dedupe_session_id bigint [note: 'GENERATED: if((alert_type in ("MANUAL_OVERRIDE","CODE_LOCKED")),NULL,session_id)']
+  dedupe_session_id bigint [note: 'GENERATED: if((alert_type = "MANUAL_OVERRIDE"),NULL,session_id)']
   indexes {
     (dedupe_session_id, alert_type) [unique, name: 'uq_alerts_once_per_session']
   }
-  Note: '''One alert per session per type, except MANUAL_OVERRIDE and CODE_LOCKED (dedupe_session_id).
+  Note: '''One alert per session per type, except MANUAL_OVERRIDE (dedupe_session_id).
 
 CHECK:
 - ((session_id is not null) or (event_id is not null))
@@ -271,7 +267,6 @@ Ref fk_events_code: gate_events.(code_id, vehicle_id) > access_codes.(code_id, v
 Ref fk_events_guard: gate_events.guard_user_id > app_users.user_id
 Ref fk_events_guest_pass: gate_events.(guest_pass_id, vehicle_id) > guest_passes.(guest_pass_id, vehicle_id)
 Ref fk_events_lane: gate_events.lane_id > gate_lanes.lane_id
-Ref fk_events_presented_code: gate_events.presented_code_id > access_codes.code_id
 Ref fk_events_session: gate_events.(session_id, vehicle_id) > parking_sessions.(session_id, vehicle_id)
 Ref fk_events_vehicle: gate_events.vehicle_id > vehicles.vehicle_id
 Ref fk_gate_lanes_gate: gate_lanes.gate_id > gates.gate_id

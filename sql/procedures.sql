@@ -34,14 +34,13 @@
 --   * HMACs are computed by the app; no raw plate / card UID / code reaches the DB.
 --   * Every procedure with a user parameter also requires it to equal @app_user_id, which
 --     the backend sets on the connection for the logged-in user (fn_is_app_actor).
---   * Internal procedures (sp_gate_*_core, sp_code_failed_scan, sp_lock_vehicle_by_plate) are not granted
+--   * Internal procedures (sp_gate_*_core, sp_lock_vehicle_by_plate) are not granted
 --     to any role; the public ones run with SQL SECURITY DEFINER.
 -- =====================================================================
 USE campusflow;
 
 DROP FUNCTION  IF EXISTS fn_user_has_role;
 DROP FUNCTION  IF EXISTS fn_is_app_actor;
-DROP PROCEDURE IF EXISTS sp_code_failed_scan;
 DROP PROCEDURE IF EXISTS sp_lock_vehicle_by_plate;
 DROP PROCEDURE IF EXISTS sp_gate_entry_core;
 DROP PROCEDURE IF EXISTS sp_gate_exit_core;
@@ -85,31 +84,6 @@ NOT DETERMINISTIC
 READS SQL DATA
 BEGIN
   RETURN @app_user_id IS NOT NULL AND p_user_id IS NOT NULL AND @app_user_id = p_user_id;
-END//
-
--- A failed code scan for this vehicle: every code rejection (UNKNOWN_CODE, CODE_MISMATCH,
--- CODE_WRONG_TYPE, CODE_USED, CODE_REVOKED / CODE_LOCKED, CODE_EXPIRED). A real but unusable
--- code scanned again and again is as suspicious as a guess.
--- Counts against the vehicle's valid code; the 5th failure revokes it.
--- Caller holds the vehicle row lock, so two failures at once are serialized (test C10).
--- p_locked_code_id = the code just locked (caller raises CODE_LOCKED after logging the event).
-CREATE PROCEDURE sp_code_failed_scan(IN p_vehicle_id INT UNSIGNED, IN p_now DATETIME(3),
-                                     OUT p_locked_code_id INT UNSIGNED)
-SQL SECURITY DEFINER
-BEGIN
-  DECLARE v_code_id INT UNSIGNED DEFAULT NULL;
-  DECLARE v_attempts TINYINT UNSIGNED;
-  SET p_locked_code_id = NULL;
-  SELECT code_id, failed_attempts INTO v_code_id, v_attempts
-  FROM access_codes WHERE vehicle_id = p_vehicle_id AND valid_flag = 1 FOR UPDATE;
-  IF v_code_id IS NOT NULL THEN
-    IF v_attempts + 1 >= 5 THEN
-      UPDATE access_codes SET failed_attempts = 5, revoked_at = p_now WHERE code_id = v_code_id;
-      SET p_locked_code_id = v_code_id;
-    ELSE
-      UPDATE access_codes SET failed_attempts = v_attempts + 1 WHERE code_id = v_code_id;
-    END IF;
-  END IF;
 END//
 
 -- Find and lock the ACTIVE vehicle row of a plate. Locks by PRIMARY KEY, like every other
@@ -174,7 +148,6 @@ BEGIN
   DECLARE v_code_id, v_code_vehicle INT UNSIGNED DEFAULT NULL;
   DECLARE v_code_type VARCHAR(5);
   DECLARE v_code_used, v_code_revoked, v_code_expires DATETIME(3);
-  DECLARE v_code_attempts TINYINT UNSIGNED;
   DECLARE v_event_code INT UNSIGNED DEFAULT NULL;      -- gate_events.code_id
   DECLARE v_pass_id INT UNSIGNED DEFAULT NULL;
   DECLARE v_pass_type TINYINT UNSIGNED;
@@ -185,8 +158,6 @@ BEGIN
   DECLARE v_policy_action VARCHAR(5) DEFAULT NULL;
   DECLARE v_dwell INT UNSIGNED DEFAULT NULL;
   DECLARE v_reason VARCHAR(40) DEFAULT NULL;
-  DECLARE v_failed_scan BOOLEAN DEFAULT FALSE;
-  DECLARE v_locked_code INT UNSIGNED DEFAULT NULL;
   DECLARE v_blacklist_alert BOOLEAN DEFAULT FALSE;
   DECLARE v_event_id BIGINT UNSIGNED;
   DECLARE v_new_session BIGINT UNSIGNED DEFAULT NULL;
@@ -286,9 +257,9 @@ BEGIN
       FROM cards c JOIN persons p ON p.person_id = c.person_id
       WHERE c.card_uid_hmac = p_card_uid_hmac;
     ELSEIF p_code_hmac IS NOT NULL THEN
-      SELECT code_id, vehicle_id, code_type, used_at, revoked_at, expires_at, failed_attempts
+      SELECT code_id, vehicle_id, code_type, used_at, revoked_at, expires_at
         INTO v_code_id, v_code_vehicle, v_code_type, v_code_used, v_code_revoked,
-             v_code_expires, v_code_attempts
+             v_code_expires
       FROM access_codes WHERE code_hmac = p_code_hmac FOR UPDATE;
       IF v_code_id IS NOT NULL AND v_code_vehicle <=> v_vehicle_id THEN
         SET v_event_code = v_code_id;
@@ -339,22 +310,19 @@ BEGIN
         END IF;
       ELSEIF p_code_hmac IS NOT NULL THEN
         IF v_code_id IS NULL THEN
-          SET v_reason = 'UNKNOWN_CODE', v_failed_scan = TRUE; LEAVE checks;
+          SET v_reason = 'UNKNOWN_CODE'; LEAVE checks;
         END IF;
         IF v_code_vehicle <> v_vehicle_id THEN
-          SET v_reason = 'CODE_MISMATCH', v_failed_scan = TRUE; LEAVE checks;
+          SET v_reason = 'CODE_MISMATCH'; LEAVE checks;
         END IF;
-        IF v_code_type <> 'ENTRY' THEN SET v_reason = 'CODE_WRONG_TYPE', v_failed_scan = TRUE; LEAVE checks; END IF;
-        IF v_code_used IS NOT NULL THEN SET v_reason = 'CODE_USED', v_failed_scan = TRUE; LEAVE checks; END IF;
+        IF v_code_type <> 'ENTRY' THEN SET v_reason = 'CODE_WRONG_TYPE'; LEAVE checks; END IF;
+        IF v_code_used IS NOT NULL THEN SET v_reason = 'CODE_USED'; LEAVE checks; END IF;
         IF v_code_revoked IS NOT NULL THEN
           -- revoked after it had expired (cleanup event, new code): the reason stays CODE_EXPIRED
-          SET v_reason = CASE WHEN v_code_attempts >= 5 THEN 'CODE_LOCKED'
-                              WHEN v_code_revoked >= v_code_expires THEN 'CODE_EXPIRED'
-                              ELSE 'CODE_REVOKED' END,
-              v_failed_scan = TRUE;
+          SET v_reason = IF(v_code_revoked >= v_code_expires, 'CODE_EXPIRED', 'CODE_REVOKED');
           LEAVE checks;
         END IF;
-        IF v_code_expires <= v_now THEN SET v_reason = 'CODE_EXPIRED', v_failed_scan = TRUE; LEAVE checks; END IF;
+        IF v_code_expires <= v_now THEN SET v_reason = 'CODE_EXPIRED'; LEAVE checks; END IF;
       ELSEIF v_owner_id IS NOT NULL THEN
         SET v_reason = 'NO_CREDENTIAL'; LEAVE checks;
       ELSE
@@ -412,18 +380,16 @@ BEGIN
       -- a session that opens (by any means) revokes the vehicle's valid ENTRY code
       UPDATE access_codes SET revoked_at = v_now
       WHERE vehicle_id = v_vehicle_id AND valid_flag = 1 AND code_type = 'ENTRY';
-    ELSEIF v_failed_scan AND v_vehicle_id IS NOT NULL THEN
-      CALL sp_code_failed_scan(v_vehicle_id, v_now, v_locked_code);
     END IF;
 
     INSERT INTO gate_events
-      (request_id, lane_id, vehicle_id, session_id, card_id, code_id, presented_code_id,
+      (request_id, lane_id, vehicle_id, session_id, card_id, code_id,
        guest_pass_id, guard_user_id, direction, result, reject_reason, override_reason, event_time,
        request_fingerprint)
     VALUES
       (p_request_id, p_lane_id, v_vehicle_id,
        COALESCE(v_new_session, IF(v_reason = 'DUPLICATE_ENTRY', v_open_session, NULL)),
-       v_card_id, IF(v_vehicle_id IS NULL, NULL, v_event_code), v_code_id,
+       v_card_id, IF(v_vehicle_id IS NULL, NULL, v_event_code),
        IF(v_vehicle_id IS NULL, NULL, v_pass_id),
        p_guard_user_id, 'IN', IF(v_reason IS NULL, 'ACCEPTED', 'REJECTED'), v_reason,
        IF(p_guard_user_id IS NULL, NULL, p_override_reason), v_now, v_fp);
@@ -438,9 +404,6 @@ BEGIN
       VALUES (v_open_session, v_event_id, 'DUPLICATE_ENTRY', v_now);
     ELSEIF v_blacklist_alert THEN
       INSERT INTO alerts (event_id, alert_type, created_at) VALUES (v_event_id, 'BLACKLIST_HIT', v_now);
-    END IF;
-    IF v_locked_code IS NOT NULL THEN
-      INSERT INTO alerts (event_id, alert_type, created_at) VALUES (v_event_id, 'CODE_LOCKED', v_now);
     END IF;
 
     COMMIT;
@@ -487,12 +450,9 @@ BEGIN
   DECLARE v_code_id, v_code_vehicle INT UNSIGNED DEFAULT NULL;
   DECLARE v_code_type VARCHAR(5);
   DECLARE v_code_used, v_code_revoked, v_code_expires, v_code_created DATETIME(3);
-  DECLARE v_code_attempts TINYINT UNSIGNED;
   DECLARE v_event_code INT UNSIGNED DEFAULT NULL;
   DECLARE v_use_code INT UNSIGNED DEFAULT NULL;        -- code consumed by this exit
   DECLARE v_reason VARCHAR(40) DEFAULT NULL;
-  DECLARE v_failed_scan BOOLEAN DEFAULT FALSE;
-  DECLARE v_locked_code INT UNSIGNED DEFAULT NULL;
   DECLARE v_expired_pass BOOLEAN DEFAULT FALSE;
   DECLARE v_event_id BIGINT UNSIGNED;
   DECLARE v_msg TEXT;
@@ -588,9 +548,9 @@ BEGIN
       FROM cards c JOIN persons p ON p.person_id = c.person_id
       WHERE c.card_uid_hmac = p_card_uid_hmac;
     ELSEIF p_code_hmac IS NOT NULL THEN
-      SELECT code_id, vehicle_id, code_type, used_at, revoked_at, expires_at, created_at, failed_attempts
+      SELECT code_id, vehicle_id, code_type, used_at, revoked_at, expires_at, created_at
         INTO v_code_id, v_code_vehicle, v_code_type, v_code_used, v_code_revoked,
-             v_code_expires, v_code_created, v_code_attempts
+             v_code_expires, v_code_created
       FROM access_codes WHERE code_hmac = p_code_hmac FOR UPDATE;
       IF v_code_id IS NOT NULL AND v_code_vehicle <=> v_vehicle_id THEN
         SET v_event_code = v_code_id;
@@ -626,22 +586,19 @@ BEGIN
         END IF;
       ELSEIF p_code_hmac IS NOT NULL THEN
         IF v_code_id IS NULL THEN
-          SET v_reason = 'UNKNOWN_CODE', v_failed_scan = TRUE; LEAVE checks;
+          SET v_reason = 'UNKNOWN_CODE'; LEAVE checks;
         END IF;
         IF v_code_vehicle <> v_vehicle_id THEN
-          SET v_reason = 'CODE_MISMATCH', v_failed_scan = TRUE; LEAVE checks;
+          SET v_reason = 'CODE_MISMATCH'; LEAVE checks;
         END IF;
-        IF v_code_type <> 'EXIT' THEN SET v_reason = 'CODE_WRONG_TYPE', v_failed_scan = TRUE; LEAVE checks; END IF;
-        IF v_code_used IS NOT NULL THEN SET v_reason = 'CODE_USED', v_failed_scan = TRUE; LEAVE checks; END IF;
+        IF v_code_type <> 'EXIT' THEN SET v_reason = 'CODE_WRONG_TYPE'; LEAVE checks; END IF;
+        IF v_code_used IS NOT NULL THEN SET v_reason = 'CODE_USED'; LEAVE checks; END IF;
         IF v_code_revoked IS NOT NULL THEN
           -- revoked after it had expired (cleanup event, new code): the reason stays CODE_EXPIRED
-          SET v_reason = CASE WHEN v_code_attempts >= 5 THEN 'CODE_LOCKED'
-                              WHEN v_code_revoked >= v_code_expires THEN 'CODE_EXPIRED'
-                              ELSE 'CODE_REVOKED' END,
-              v_failed_scan = TRUE;
+          SET v_reason = IF(v_code_revoked >= v_code_expires, 'CODE_EXPIRED', 'CODE_REVOKED');
           LEAVE checks;
         END IF;
-        IF v_code_expires <= v_now THEN SET v_reason = 'CODE_EXPIRED', v_failed_scan = TRUE; LEAVE checks; END IF;
+        IF v_code_expires <= v_now THEN SET v_reason = 'CODE_EXPIRED'; LEAVE checks; END IF;
         IF v_code_created < v_s_entry THEN SET v_reason = 'CREDENTIAL_MISMATCH'; LEAVE checks; END IF;
         IF v_s_permit IS NULL OR v_permit_status <> 'ACTIVE' THEN
           SET v_reason = 'PERMIT_INVALID'; LEAVE checks;
@@ -666,17 +623,15 @@ BEGIN
       -- a session that closes (by any means) revokes the vehicle's valid EXIT code
       UPDATE access_codes SET revoked_at = v_exit
       WHERE vehicle_id = v_vehicle_id AND valid_flag = 1 AND code_type = 'EXIT';
-    ELSEIF v_failed_scan THEN
-      CALL sp_code_failed_scan(v_vehicle_id, v_now, v_locked_code);
     END IF;
 
     INSERT INTO gate_events
-      (request_id, lane_id, vehicle_id, session_id, card_id, code_id, presented_code_id,
+      (request_id, lane_id, vehicle_id, session_id, card_id, code_id,
        guest_pass_id, guard_user_id, direction, result, reject_reason, override_reason, event_time,
        request_fingerprint)
     VALUES
       (p_request_id, p_lane_id, v_vehicle_id, v_session, v_card_id,
-       IF(v_vehicle_id IS NULL, NULL, v_event_code), v_code_id,
+       IF(v_vehicle_id IS NULL, NULL, v_event_code),
        IF(p_card_uid_hmac IS NULL AND p_code_hmac IS NULL, v_s_pass, NULL),
        p_guard_user_id, 'OUT', IF(v_reason IS NULL, 'ACCEPTED', 'REJECTED'), v_reason,
        IF(p_guard_user_id IS NULL, NULL, p_override_reason), v_now, v_fp);
@@ -694,10 +649,6 @@ BEGIN
          SELECT 1 FROM alerts WHERE session_id = v_session AND alert_type = 'EXPIRED_PASS') THEN
       INSERT INTO alerts (session_id, event_id, alert_type, created_at)
       VALUES (v_session, v_event_id, 'EXPIRED_PASS', v_now);
-    END IF;
-    IF v_locked_code IS NOT NULL THEN
-      INSERT INTO alerts (session_id, event_id, alert_type, created_at)
-      VALUES (v_session, v_event_id, 'CODE_LOCKED', v_now);
     END IF;
 
     COMMIT;

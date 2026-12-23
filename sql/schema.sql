@@ -145,7 +145,6 @@ CREATE TABLE access_codes (
   code_hmac           BINARY(32)       NOT NULL,
   created_at          DATETIME(3)      NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   expires_at          DATETIME(3)      NOT NULL,      -- created_at + 1 hour, set by the procedure
-  failed_attempts     TINYINT UNSIGNED NOT NULL DEFAULT 0,
   used_at             DATETIME(3)      NULL,
   revoked_at          DATETIME(3)      NULL,
   valid_flag          TINYINT GENERATED ALWAYS AS
@@ -157,7 +156,6 @@ CREATE TABLE access_codes (
   CONSTRAINT fk_access_codes_vehicle FOREIGN KEY (vehicle_id)
     REFERENCES vehicles (vehicle_id),
   CONSTRAINT ck_access_codes_expiry   CHECK (expires_at > created_at),
-  CONSTRAINT ck_access_codes_attempts CHECK (failed_attempts BETWEEN 0 AND 5),
   CONSTRAINT ck_access_codes_used_xor_revoked CHECK (used_at IS NULL OR revoked_at IS NULL)
 ) ENGINE=InnoDB;
 
@@ -334,10 +332,9 @@ CREATE TABLE parking_sessions (
 -- direction, so a mismatch can be logged as WRONG_DIRECTION.
 -- guard_user_id NULL = automatic; set = guard override, which needs a reason.
 -- Composite FKs: the session, code and guest pass of an event belong to its vehicle.
--- presented_code_id = the code actually scanned (any vehicle; NULL if the token matches
--- no code). code_id = the same code, filled only when it belongs to the event's vehicle.
--- So a code shown for another vehicle (plate mismatch) is logged with the plate's
--- vehicle_id, presented_code_id set, code_id NULL, reject_reason CODE_MISMATCH.
+-- code_id = the code scanned, filled only when it belongs to the event's vehicle. A code shown
+-- for another vehicle (plate mismatch) is logged with the plate's vehicle_id, code_id NULL and
+-- reject_reason CODE_MISMATCH.
 -- Cards belong to people, so the card-owner check stays in the procedures.
 CREATE TABLE gate_events (
   event_id        BIGINT UNSIGNED   NOT NULL AUTO_INCREMENT,
@@ -351,7 +348,6 @@ CREATE TABLE gate_events (
   session_id      BIGINT UNSIGNED   NULL,
   card_id         INT UNSIGNED      NULL,
   code_id         INT UNSIGNED      NULL,
-  presented_code_id INT UNSIGNED    NULL,
   guest_pass_id   INT UNSIGNED      NULL,
   guard_user_id   INT UNSIGNED      NULL,              -- the guard who made an OVERRIDE, not the lane operator
   direction       ENUM('IN','OUT')  NOT NULL,
@@ -377,10 +373,6 @@ CREATE TABLE gate_events (
     REFERENCES cards (card_id),
   CONSTRAINT fk_events_code FOREIGN KEY (code_id, vehicle_id)
     REFERENCES access_codes (code_id, vehicle_id),
-  CONSTRAINT fk_events_presented_code FOREIGN KEY (presented_code_id)
-    REFERENCES access_codes (code_id),
-  CONSTRAINT ck_events_code_presented CHECK (code_id IS NULL
-    OR (presented_code_id IS NOT NULL AND code_id = presented_code_id)),  -- NULL compare is UNKNOWN, which CHECK lets through
   CONSTRAINT fk_events_guest_pass FOREIGN KEY (guest_pass_id, vehicle_id)
     REFERENCES guest_passes (guest_pass_id, vehicle_id),
   -- MySQL skips a composite FK when vehicle_id is NULL, so require it here
@@ -397,8 +389,7 @@ CREATE TABLE gate_events (
 -- ---------------------------------------------------------------------
 
 -- Anomalies that need a human. One alert per session per type, except
--- MANUAL_OVERRIDE (a session may have an entry and an exit override) and CODE_LOCKED
--- (one per locked code; a session may see a second EXIT code locked).
+-- MANUAL_OVERRIDE (a session may have an entry and an exit override).
 -- When both session_id and event_id are set, the event must belong to that session
 -- (composite FK; e.g. a DUPLICATE_ENTRY event records the already-open session).
 CREATE TABLE alerts (
@@ -406,15 +397,13 @@ CREATE TABLE alerts (
   session_id        BIGINT UNSIGNED NULL,
   event_id          BIGINT UNSIGNED NULL,
   alert_type        ENUM('DUPLICATE_ENTRY','EXIT_WITHOUT_SESSION','OVERSTAY','EXPIRED_PASS',
-                         'CODE_LOCKED','BLACKLIST_HIT','MANUAL_OVERRIDE') NOT NULL,
+                         'BLACKLIST_HIT','MANUAL_OVERRIDE') NOT NULL,
   created_at        DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   resolved_at       DATETIME(3)     NULL,
   resolved_by       INT UNSIGNED    NULL,
-  -- MANUAL_OVERRIDE and CODE_LOCKED may repeat within one session (entry + exit override;
-  -- a second EXIT code locked while the vehicle is still on campus). Each CODE_LOCKED is
-  -- raised once per code: by the scan that reaches 5 failures, under the vehicle lock.
+  -- MANUAL_OVERRIDE may repeat within one session (entry + exit override).
   dedupe_session_id BIGINT UNSIGNED GENERATED ALWAYS AS
-                      (IF(alert_type IN ('MANUAL_OVERRIDE', 'CODE_LOCKED'), NULL, session_id)) STORED,
+                      (IF(alert_type = 'MANUAL_OVERRIDE', NULL, session_id)) STORED,
   PRIMARY KEY (alert_id),
   UNIQUE KEY uq_alerts_once_per_session (dedupe_session_id, alert_type),
   CONSTRAINT fk_alerts_session FOREIGN KEY (session_id)

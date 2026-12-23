@@ -219,8 +219,7 @@ BEGIN
          CASE WHEN a.used_at IS NOT NULL THEN 'USED'
               WHEN a.revoked_at IS NOT NULL THEN 'REVOKED'
               WHEN a.expires_at <= NOW(3) THEN 'EXPIRED'
-              ELSE 'VALID' END AS state,
-         a.failed_attempts
+              ELSE 'VALID' END AS state
   FROM app_users u
   JOIN vehicles v     ON v.owner_person_id = u.person_id AND v.status = 'ACTIVE'
   JOIN access_codes a ON a.vehicle_id = v.vehicle_id

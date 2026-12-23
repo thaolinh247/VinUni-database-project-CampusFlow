@@ -74,7 +74,7 @@ The system serves four user roles: guards, vehicle owners, administrators and an
 \textbf{Group} & \textbf{Requirements} \\
 \midrule
 Gate operations & Identify a vehicle by its plate and accept the owner's card, a valid access code or a temporary pass (FR1); validate against the blacklist, permit or pass validity and access policies, including time windows that cross midnight (FR2); reject a duplicate entry and raise an alert (FR3); allow exit through any active gate (FR4); audited manual override by guards (FR5); idempotent retries (FR6) \\
-Codes and passes & Owners issue entry and exit codes (FR7); at most one outstanding code per vehicle, with short expiry and lock-out after repeated failures (FR8); guards issue temporary passes (FR9) \\
+Codes and passes & Owners issue entry and exit codes (FR7); at most one outstanding code per vehicle, single-use and with short expiry (FR8); guards issue temporary passes (FR9) \\
 Management & Create, search, update and deactivate or retire people, vehicles, policies, permits, gates and blacklist entries; records with history are not deleted (FR10); owners view vehicle history and manage codes (FR11) \\
 Monitoring, analytics & Vehicles on campus (FR12); overstay and expired-pass alerts, once per session (FR13); periodic statistics (FR14); peak hours, dwell time, cross-gate exits, delivery traffic (FR15) \\
 Authentication & Role-based login (FR16) \\
@@ -82,6 +82,19 @@ Authentication & Role-based login (FR16) \\
 \end{tabular}
 \end{table}
 
+
+\subsection{Non-functional requirements}\label{sec:nfr}
+
+\begin{itemize}
+\tightlist
+\item \textbf{Consistency.} The invariants of Section~\ref{sec:invariants} hold even when several gates act at the same instant.
+\item \textbf{Concurrency.} Different vehicles are processed in parallel; requests for the same vehicle are handled one after another (Section~\ref{sec:concurrency}).
+\item \textbf{Security.} Each role has only the privileges it needs, and raw licence plates, card identifiers, access codes and passwords never reach the database (Section~\ref{sec:security}).
+\item \textbf{Auditability.} Every well-formed gate request and every administrative change is recorded in an append-only log (Section~\ref{sec:audit}).
+\item \textbf{Performance.} Indexes are to be chosen from the query workload and justified by execution plans before and after, at 10,000 and 100,000 gate events. This work is pending (Section~\ref{sec:tasks}).
+\item \textbf{Scalability.} A new gate or lane is added as data, without a schema change.
+\item \textbf{Reproducibility.} The whole database can be rebuilt from the scripts and seed data in the repository.
+\end{itemize}
 
 \subsection{Integrity requirements}\label{sec:invariants}
 
@@ -104,7 +117,7 @@ The following invariants must hold at all times, including under concurrent requ
 \tightlist
 \item \textbf{Permits.} Only a vehicle's owner may hold a permit; other drivers use access codes bound to the vehicle. A permit can be suspended and reactivated, but revocation is final.
 \item \textbf{Ownership.} A vehicle record may start without a registered owner (a guest vehicle). Once an owner is assigned, it never changes. A sale retires the record and creates a new one, which preserves the previous owner's history. Guest visits made before registration are not shown to the owner.
-\item \textbf{Access codes.} A code is an entry or an exit code, is single-use, expires one hour after creation, and is revoked after five failed scans of the vehicle.
+\item \textbf{Access codes.} A code is an entry or an exit code, is single-use and expires one hour after creation. A new code revokes the previous one.
 \item \textbf{Inactive owners.} When a person is deactivated, their vehicles cannot enter by card, code or guard override; a vehicle already on campus can leave only with a valid EXIT code issued earlier, provided that the session's permit is still ACTIVE, or through an audited guard override, because an inactive owner can no longer create a code. Disabling only the web account does not affect permits or codes already issued.
 \item \textbf{Guest passes.} A pass is issued only to a vehicle without a registered owner and covers one entry and the corresponding exit.
 \item \textbf{Lanes.} Each gate consists of one-way lanes with one camera each, so a request in the wrong direction can be detected.
@@ -134,6 +147,16 @@ Access policy & Checked & Not checked \\
 \end{tabular}
 \end{table}
 
+\subsection{Known limits of the business rules}\label{sec:limits}
+
+\begin{itemize}
+\tightlist
+\item \textbf{Guest vehicles.} A guest pass is recognised by the licence plate alone, at entry and at exit, so the database cannot tell whether the driver who leaves is the visitor who arrived. Until a pass carries its own code, the guard at the exit must compare the visitor with the pass.
+\item \textbf{Missed exits.} If a vehicle leaves without being recorded, its session stays open and its next entry is rejected as a duplicate. A guard closes the old session with an exit override, so its recorded dwell time is too long and should be left out of dwell-time reports.
+\item \textbf{Expired permits.} If a permit expires while the vehicle is on campus, the owner's card still opens the exit, but the owner cannot create a new EXIT code for another driver. That driver needs a guard override.
+\item \textbf{Leaving the system.} A registered vehicle is retired only by a sale to another registered person. A sale outside the university, or the departure of the owner, has no procedure yet.
+\end{itemize}
+
 \subsection{Access policy resolution}\label{sec:policy}
 
 An access policy gives an action (ALLOW or DENY) for a person type, a vehicle type, a gate and a time window. NULL in any of these means ``any''. A window whose start is later than its end crosses midnight, and its end is exclusive. Several active policies can match one entry; the winner is chosen by, in order:
@@ -150,11 +173,11 @@ If no policy matches, entry is allowed without a time limit. DENY precedes speci
 
 \section{Entity-Relationship Design}
 
-This section gives the conceptual view: entities, relationships and cardinalities. Section~\ref{sec:schema} covers the logical design (relations, keys, dependencies) and Section~\ref{sec:physical} the physical design in MySQL (types, indexes, constraints, triggers). The conceptual model contains 17 entity types and 37 relationship types in six groups (Table~\ref{tab:entities}). The parking session is the central entity: it links a vehicle, the credential that authorized it, and the lanes through which it entered and left (Figure~\ref{fig:erd}).
+This section gives the conceptual view: entities, relationships and cardinalities. Section~\ref{sec:schema} covers the logical design (relations, keys, dependencies) and Section~\ref{sec:physical} the physical design in MySQL (types, indexes, constraints, triggers). The conceptual model contains 17 entity types and 36 relationship types in six groups (Table~\ref{tab:entities}). The parking session is the central entity: it links a vehicle, the credential that authorized it, and the lanes through which it entered and left (Figure~\ref{fig:erd}).
 
 \begin{figure}[htbp]\centering
 \includegraphics{erd_overview.pdf}
-\caption{Entity-relationship overview of CampusFlow: all 17 relations and the 25 main relationships, in crow's foot notation. Every session has exactly one authorization source: a permit or a guest pass, never both. Appendix~\ref{sec:erddetail} shows all 37 relationships and every attribute.}\label{fig:erd}
+\caption{Entity-relationship overview of CampusFlow: all 17 relations and the 25 main relationships, in crow's foot notation. Every session has exactly one authorization source: a permit or a guest pass, never both. Appendix~\ref{sec:erddetail} shows all 36 relationships and every attribute.}\label{fig:erd}
 \end{figure}
 
 \begin{table}[htbp]\centering\small
@@ -189,7 +212,7 @@ Crow's foot notation cannot express some rules: the choice between permit and gu
 \item \textbf{Lanes are separate from gates.} The gate of a session is obtained through its lane and is not stored redundantly.
 \item \textbf{Snapshots at entry.} A session records the person type and the maximum dwell time in force when it began, so later changes do not alter past statistics or overstay decisions.
 \item \textbf{Request logging.} Every well-formed gate request is recorded once, including a rejected one, and each rejection carries a reason from a fixed vocabulary. A request with an unknown lane raises an error and is not logged, because an event must refer to a lane. Section~\ref{sec:idem} covers reused identifiers.
-\item \textbf{Alerts.} An alert type is raised at most once per session, except MANUAL\_OVERRIDE and CODE\_LOCKED: a session can have an override at entry and another at exit, and a second EXIT code can be locked during the same visit.
+\item \textbf{Alerts.} An alert type is raised at most once per session, except MANUAL\_OVERRIDE: a session can have an override at entry and another at exit.
 \end{itemize}
 
 \section{Relational Schema and Normalization}\label{sec:schema}
@@ -247,7 +270,7 @@ Table~\ref{tab:keys} gives the candidate keys of each relation, the non-trivial 
 \texttt{parking\_\allowbreak{}sessions} & \texttt{permit\_\allowbreak{}id} → \texttt{vehicle\_\allowbreak{}id} & Yes \\
  & \texttt{policy\_\allowbreak{}id} → \texttt{applied\_\allowbreak{}max\_\allowbreak{}dwell\_\allowbreak{}minutes} (policies are frozen once used) & Yes \\
  & \texttt{guest\_\allowbreak{}pass\_\allowbreak{}id}, \texttt{entry\_\allowbreak{}code\_\allowbreak{}id}, \texttt{exit\_\allowbreak{}code\_\allowbreak{}id} → \texttt{vehicle\_\allowbreak{}id}; \texttt{guest\_\allowbreak{}pass\_\allowbreak{}id} → \texttt{applied\_\allowbreak{}person\_\allowbreak{}type\_\allowbreak{}id} & No, each is UNIQUE \\
-\texttt{gate\_\allowbreak{}events} & \texttt{session\_\allowbreak{}id}, \texttt{code\_\allowbreak{}id}, \texttt{guest\_\allowbreak{}pass\_\allowbreak{}id} → \texttt{vehicle\_\allowbreak{}id}; \texttt{code\_\allowbreak{}id} → \texttt{presented\_\allowbreak{}code\_\allowbreak{}id} & Yes, in several events \\
+\texttt{gate\_\allowbreak{}events} & \texttt{session\_\allowbreak{}id}, \texttt{code\_\allowbreak{}id}, \texttt{guest\_\allowbreak{}pass\_\allowbreak{}id} → \texttt{vehicle\_\allowbreak{}id} & Yes, in several events \\
  & \texttt{request\_\allowbreak{}fingerprint} → \texttt{lane\_\allowbreak{}id}, \texttt{direction}, \texttt{guard\_\allowbreak{}user\_\allowbreak{}id}, \texttt{override\_\allowbreak{}reason} & Yes, if the same content is sent under a new id \\
 \texttt{alerts} & \texttt{event\_\allowbreak{}id} → \texttt{session\_\allowbreak{}id} (both set) & Only if one event raises several alerts \\
 \bottomrule
@@ -271,7 +294,6 @@ Table~\ref{tab:redundant} lists every attribute that is determined by something 
 \texttt{parking\_\allowbreak{}sessions.\allowbreak{}applied\_\allowbreak{}max\_\allowbreak{}dwell\_\allowbreak{}minutes} (R) & Overstay job reads it without a join; stays correct if the freeze rule is relaxed & Procedural: copied at entry; \texttt{trg\_\allowbreak{}policies\_\allowbreak{}frozen} blocks rule changes; CHECK requires \texttt{policy\_\allowbreak{}id} \\
 \texttt{parking\_\allowbreak{}sessions.\allowbreak{}applied\_\allowbreak{}person\_\allowbreak{}type\_\allowbreak{}id} (H) & Person type at entry (owner's type, or pass type for guests); the owner's type may change later & Procedural: recorded at entry \\
 \texttt{gate\_\allowbreak{}events.\allowbreak{}vehicle\_\allowbreak{}id} (R if a session, code or pass is set, else I) & A rejected event has no session but must record the vehicle read from the plate & DBMS: composite FKs with \texttt{session\_\allowbreak{}id}, \texttt{code\_\allowbreak{}id}, \texttt{guest\_\allowbreak{}pass\_\allowbreak{}id}; CHECK \texttt{ck\_\allowbreak{}events\_\allowbreak{}vehicle\_\allowbreak{}known} \\
-\texttt{gate\_\allowbreak{}events.\allowbreak{}presented\_\allowbreak{}code\_\allowbreak{}id} (I) & The code actually scanned; \texttt{code\_\allowbreak{}id} is NULL when it belongs to another vehicle & DBMS: CHECK \texttt{ck\_\allowbreak{}events\_\allowbreak{}code\_\allowbreak{}presented} makes it equal \texttt{code\_\allowbreak{}id} whenever \texttt{code\_\allowbreak{}id} is set \\
 \texttt{gate\_\allowbreak{}events.\allowbreak{}request\_\allowbreak{}fingerprint} (R in part) & Recognises a reused \texttt{request\_\allowbreak{}id}; cannot be rebuilt from the row, as digests that match no record are not stored & Procedural: computed in the same INSERT of an append-only log; NULL only for rows written outside the procedures \\
 \texttt{alerts.\allowbreak{}session\_\allowbreak{}id} (I; R if \texttt{event\_\allowbreak{}id} is set) & OVERSTAY and EXPIRED\_PASS have a session but no event; needed by the once-per-session key & DBMS: composite FK (\texttt{event\_\allowbreak{}id}, \texttt{session\_\allowbreak{}id}) when both are set \\
 \texttt{vehicles.\allowbreak{}plate\_\allowbreak{}masked} (R) & Guards need it without the decryption key, which is outside the database & Application: written once with the other plate columns; a wrong value would not be detected \\
@@ -339,7 +361,7 @@ CREATE TABLE parking_sessions (
 
 \subsection{Transaction logic and concurrency control}\label{sec:concurrency}
 
-Gate operations and multi-table transactions use the stored procedures in Table~\ref{tab:procs}. Four further procedures are internal and granted to no role. Administrators write a few single tables directly, such as gates and policies, within column-level privileges, integrity rules and audit triggers. When a gate procedure refuses a scan, it raises no error: it logs the request as rejected, with a reason code, and returns. The other procedures raise an error when they refuse, and change nothing.
+Gate operations and multi-table transactions use the stored procedures in Table~\ref{tab:procs}. Three further procedures are internal and granted to no role. Administrators write a few single tables directly, such as gates and policies, within column-level privileges, integrity rules and audit triggers. When a gate procedure refuses a scan, it raises no error: it logs the request as rejected, with a reason code, and returns. The other procedures raise an error when they refuse, and change nothing.
 
 \begin{table}[htbp]\centering\small
 \caption{Stored procedures granted to application roles.}\label{tab:procs}
@@ -376,7 +398,7 @@ Login & \texttt{sp\_\allowbreak{}auth\_\allowbreak{}lookup} & Return the passwor
 
 \subsection{Access code lifecycle}\label{sec:codes}
 
-\textbf{Validity.} The generated column \texttt{valid\_\allowbreak{}flag} marks an outstanding code. It cannot express expiry, because MySQL does not allow the current time in a generated column. A code is valid only if it is outstanding (\texttt{valid\_\allowbreak{}flag = 1}, declarative) and unexpired (\texttt{expires\_\allowbreak{}at > NOW(3)}, checked by the procedures). For an EXIT code, the session's permit must also still be ACTIVE. Expired codes are rejected independently of the scheduled event, still to be written, that will revoke them: a code revoked after its expiry is still reported as \texttt{CODE\_\allowbreak{}EXPIRED}. The event does affect the failed-scan counter, because a revoked code is no longer outstanding and further scans of it cannot raise \texttt{CODE\_\allowbreak{}LOCKED}. No access decision changes, since the code is unusable in both cases.
+\textbf{Validity.} The generated column \texttt{valid\_\allowbreak{}flag} marks an outstanding code. It cannot express expiry, because MySQL does not allow the current time in a generated column. A code is valid only if it is outstanding (\texttt{valid\_\allowbreak{}flag = 1}, declarative) and unexpired (\texttt{expires\_\allowbreak{}at > NOW(3)}, checked by the procedures). For an EXIT code, the session's permit must also still be ACTIVE. Expired codes are rejected independently of the scheduled event, still to be written, that will revoke them: a code revoked after its expiry is still reported as \texttt{CODE\_\allowbreak{}EXPIRED}.
 
 \textbf{Issuing.} \texttt{sp\_\allowbreak{}create\_\allowbreak{}access\_\allowbreak{}code} locks the vehicle row, revokes every outstanding code of that vehicle, expired or not, and inserts the new code in one transaction. An expired code can therefore never block a new one. An ENTRY code can be issued only while the vehicle has no open session, and an EXIT code only while it has one. An EXIT code also requires that the permit used at entry is still ACTIVE: if that permit was revoked and replaced during the visit, the exit would refuse the code, so issuing it is refused and the vehicle leaves by guard override.
 
@@ -388,7 +410,7 @@ Login & \texttt{sp\_\allowbreak{}auth\_\allowbreak{}lookup} & Return the passwor
 \item A scanned EXIT code is rejected (\texttt{CREDENTIAL\_\allowbreak{}MISMATCH}) if it was created before the entry time of the current open session. Equal DATETIME(3) values cannot establish session identity, so this check cannot replace item 1.
 \end{enumerate}
 
-\textbf{Lock-out.} A scan rejected because of the code itself (unknown, of another vehicle, of the wrong type, used, revoked or expired) counts against the outstanding code of the scanned vehicle. The counter belongs to the outstanding code rather than to the code presented, because a guessed code matches no record and could not be counted otherwise. The fifth failure revokes the outstanding code and raises a \texttt{CODE\_\allowbreak{}LOCKED} alert in the same transaction. The vehicle lock ensures one alert per code. Only the code is locked, not the vehicle or the account: the owner can issue a new code at once, and its counter starts at zero.
+\textbf{Failed scans.} A code holds a random 128-bit token and expires after one hour, so it cannot be guessed. A scan with an unusable code is rejected and logged with its reason, but does not lock the vehicle's valid code: a lock-out would let anyone at the gate disable the code of another driver.
 
 \subsection{Request idempotency}\label{sec:idem}
 
@@ -479,7 +501,7 @@ Telephone number & \texttt{phone\_\allowbreak{}enc}, \texttt{visitor\_\allowbrea
 
 \section{Testing}
 
-Eleven automated suites with 245 checks, followed by a run of the gate simulator, all pass on the target release line (MySQL 8.4.2) and also on MySQL 8.0.46 (Table~\ref{tab:tests}). The script \texttt{run\_\allowbreak{}all\_\allowbreak{}tests.\allowbreak{}sh} rebuilds the database, runs everything and stops with an error code at the first suite that fails. A check is one SQL statement in the first suite, one race scenario in the two concurrency suites, and one test case elsewhere.
+Eleven automated suites with 238 checks, followed by a run of the gate simulator, all pass on the target release line (MySQL 8.4.2) and also on MySQL 8.0.46 (Table~\ref{tab:tests}). The script \texttt{run\_\allowbreak{}all\_\allowbreak{}tests.\allowbreak{}sh} rebuilds the database, runs everything and stops with an error code at the first suite that fails. A check is one SQL statement in the first suite, one race scenario in the two concurrency suites, and one test case elsewhere.
 
 \begin{table}[htbp]\centering\small
 \caption{Test suites and results (identical on MySQL 8.4.2 and 8.0.46).}\label{tab:tests}
@@ -487,10 +509,10 @@ Eleven automated suites with 245 checks, followed by a run of the gate simulator
 \toprule
 \textbf{Suite} & \textbf{Scope} & \textbf{Checks passed} \\
 \midrule
-Constraint tests & 82 statements, 40 of them invalid writes that must be rejected by the intended constraint or trigger & 82 \\
+Constraint tests & 79 statements, 37 of them invalid writes that must be rejected by the intended constraint or trigger & 79 \\
 Database concurrency & Simultaneous entry, simultaneous use of one EXIT code; 20 rounds each & 2 \\
-Procedure tests & Normal flows, rejections and time-dependent behaviour & 61 \\
-Procedure concurrency & 19 race scenarios: 15 with 50 rounds, 4 load or blocking scenarios with 3--5 rounds & 19 \\
+Procedure tests & Normal flows, rejections and time-dependent behaviour & 58 \\
+Procedure concurrency & 18 race scenarios: 14 with 50 rounds, 4 load or blocking scenarios with 3--5 rounds & 18 \\
 Audit and triggers & Append-only logs, audit actor and content, protected columns & 23 \\
 Admin procedures & Vehicle registration, permit status, audit of a sale, lifting a ban, resolving an alert & 16 \\
 Caller identity & User-specific procedures refuse other callers, also on a replay, and change nothing & 7 \\
@@ -498,7 +520,7 @@ Owner isolation & Owners see only their own vehicles, history and codes & 8 \\
 Least privilege & Exact grants per role, and real logins with the five accounts & 9 \\
 Connection reuse & No user or unfinished transaction leaks to the next request & 6 \\
 Encryption & Keys, normalization, digests, tampering, key rotation & 12 \\
-\textbf{Total} &  & \textbf{245} \\
+\textbf{Total} &  & \textbf{238} \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -508,7 +530,7 @@ Encryption & Keys, normalization, digests, tampering, key rotation & 12 \\
 
 \textbf{Representative cases.} When two gates submit an entry for the same vehicle simultaneously, exactly one session is opened and the other request is rejected with a duplicate-entry alert. When an owner exits by card while another driver scans the vehicle's EXIT code at a different gate, exactly one exit is accepted. A policy window from 22:00 to 06:00 is evaluated correctly at 23:59, 00:00, 05:59 and 06:00. A deadlock, a lock-wait timeout or any other unexpected database error fails both concurrency suites; none was observed.
 
-\textbf{Gate simulator.} The simulator registers synthetic vehicles through the admin procedures, then sends requests from several threads through \texttt{sp\_\allowbreak{}entry} and \texttt{sp\_\allowbreak{}exit}. It mixes in unknown plates and cards, wrong lanes, retries, reused identifiers and races for one vehicle, checks that each retry returns the stored result, reject reason and session and that each reused identifier returns \texttt{REQUEST\_\allowbreak{}CONFLICT}, then checks a set of invariants on the final state and that each request identifier was logged exactly once. Any unexpected error fails the run. Table~\ref{tab:sim} gives one run. The number of calls exceeds the number of logged events because a replay or a conflict writes nothing. An iteration can also end before any gate call, when a guest pass is refused because the guest vehicle is already on campus; repeated runs gave between 0 and 3 such iterations. The simulator uses no access codes, and a final state cannot show that logs are append-only; the procedure and security suites cover both.
+\textbf{Gate simulator.} The simulator registers synthetic vehicles through the admin procedures, then sends requests from several threads through \texttt{sp\_\allowbreak{}entry} and \texttt{sp\_\allowbreak{}exit}. It mixes in unknown plates and cards, wrong lanes, retries, reused identifiers and races for one vehicle, checks that each retry returns the stored result, reject reason and session and that each reused identifier returns \texttt{REQUEST\_\allowbreak{}CONFLICT}, then checks a set of invariants on the final state and that each request identifier was logged exactly once. Any unexpected error fails the run. Table~\ref{tab:sim} gives one run. The number of calls exceeds the number of logged events because a replay or a conflict writes nothing. An iteration can also end before any gate call, when a guest pass is refused because the guest vehicle is already on campus; repeated runs gave between 0 and 4 such iterations. The simulator uses no access codes, and a final state cannot show that logs are append-only; the procedure and security suites cover both.
 
 \begin{table}[htbp]\centering\small
 \caption{Simulator run: \texttt{gate\_simulator.py -{}-vehicles 200 -{}-guests 40 -{}-requests 10000 -{}-threads 8 -{}-seed 7 -{}-ephemeral-keys}.}\label{tab:sim}
@@ -516,11 +538,11 @@ Encryption & Keys, normalization, digests, tampering, key rotation & 12 \\
 \toprule
 \textbf{Item} & \textbf{Value} \\
 \midrule
-Environment & MySQL 8.4.2, account \texttt{cf\_guard}, server time 17:42 (daytime policies) \\
-Workload iterations & 10,000: 10,000 sent a gate request, 0 ended before one (guest pass refused) \\
-Gate calls & 10,294: 9,397 accepted, 897 rejected \\
-Distinct request ids = events logged & 10,000 \\
-Calls reusing an id & 294: 190 identical retries replayed, 104 \texttt{REQUEST\_CONFLICT} \\
+Environment & MySQL 8.4.2, account \texttt{cf\_guard}, server time 18:05 (daytime policies) \\
+Workload iterations & 10,000: 9,999 sent a gate request, 1 ended before one (guest pass refused) \\
+Gate calls & 10,290: 9,378 accepted, 912 rejected \\
+Distinct request ids = events logged & 9,999 \\
+Calls reusing an id & 291: 183 identical retries replayed, 108 \texttt{REQUEST\_CONFLICT} \\
 Unexpected errors, broken invariants & 0 \\
 \bottomrule
 \end{tabular}
@@ -530,7 +552,7 @@ The seed fixes the requests that each thread draws, but not how the threads inte
 
 \textbf{Limits.} These results are evidence, not proof: untested combinations may still deadlock. Query performance at scale is not yet evaluated.
 
-\section{Task Division}
+\section{Task Division}\label{sec:tasks}
 
 Table~\ref{tab:tasks} gives each member's responsibilities and Table~\ref{tab:status} the state of each requirement. The schema, stored procedures, security layer, encryption and connection modules and gate simulator are complete, within the limits noted at the end of Section~\ref{sec:security}. The remaining work, due with the final submission, is the pending part of Table~\ref{tab:status}, together with bounded retry in the application layer and index selection with EXPLAIN ANALYZE at 10,000 and 100,000 gate events.
 
@@ -581,7 +603,7 @@ FR16 & Role accounts, login lookup & Privilege suite & Database done; login page
 \appendix
 \section{Detailed Entity-Relationship Diagrams}\label{sec:erddetail}
 
-Figures~\ref{fig:erdpeople}--\ref{fig:erdmon} show every attribute and all 37 relationship types. A dashed box stands for a relation whose attributes are drawn elsewhere. A question mark after a type marks a nullable column, and the values of enumerated types are omitted. A composite foreign key is drawn as one line at its identifying column, and the two foreign keys from \texttt{alerts} to \texttt{gate\_events} are drawn as one relationship.
+Figures~\ref{fig:erdpeople}--\ref{fig:erdmon} show every attribute and all 36 relationship types. A dashed box stands for a relation whose attributes are drawn elsewhere. A question mark after a type marks a nullable column, and the values of enumerated types are omitted. A composite foreign key is drawn as one line at its identifying column, and the two foreign keys from \texttt{alerts} to \texttt{gate\_events} are drawn as one relationship.
 
 \begin{figure}[htbp]\centering
 \includegraphics{erd_people_vehicles.pdf}

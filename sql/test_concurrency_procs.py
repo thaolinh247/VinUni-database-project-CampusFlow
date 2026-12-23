@@ -1,4 +1,4 @@
-"""Procedure-level concurrency tests for CampusFlow (docs/test_plan.md C1-C11, C13-C17, R27).
+"""Procedure-level concurrency tests for CampusFlow (docs/test_plan.md C1-C9, C11, C13-C17, R27).
 
 Threads with their own connections are released at the same instant (threading.Barrier)
 and call the real procedures, like gates and browser tabs would. Each scenario runs
@@ -254,22 +254,6 @@ def _(c):
     scan_won = scan[0] == 'ACCEPTED' and rev == 0 and used and not revoked
     revoke_won = scan[1] == 'CODE_REVOKED' and rev == 1 and revoked and not used
     if not (scan_won or revoke_won): return f'scan={scan} revoke={rev} used={used} revoked={revoked}'
-
-
-@scenario('C10 two wrong scans at the same instant when failed_attempts = 4')
-def _(c):
-    r = registered(c)
-    code_id, _ = new_code(c, r, 'ENTRY')
-    ex(c, "UPDATE access_codes SET failed_attempts = 4 WHERE code_id=%s", (code_id,))
-    res = race(lambda k: entry(k, MAIN_IN, r.plate, code=H(uid('wrong'))),
-               lambda k: entry(k, SIDE_IN, r.plate, code=H(uid('wrong'))))
-    if errors(res): return f'errors {errors(res)}'
-    att, revoked = q(c, "SELECT failed_attempts, revoked_at IS NOT NULL FROM access_codes WHERE code_id=%s",
-                     (code_id,))[0]
-    if (att, revoked) != (5, 1): return f'attempts={att} revoked={revoked}'
-    n = q1(c, "SELECT COUNT(*) FROM alerts a JOIN gate_events e ON e.event_id=a.event_id "
-              "WHERE e.vehicle_id=%s AND a.alert_type='CODE_LOCKED'", (r.vehicle,))
-    if n != 1: return f'CODE_LOCKED alerts {n}'
 
 
 @scenario('C11 sp_transfer_vehicle and sp_entry for the same vehicle at the same instant')

@@ -4,7 +4,7 @@ Hệ thống quản lý xe ra vào nhiều cổng của VinUni.
 
 ## Tổng quan
 
-ERD có **17 thực thể** và **37 quan hệ**, chia làm 6 nhóm:
+ERD có **17 thực thể** và **36 quan hệ**, chia làm 6 nhóm:
 
 | Nhóm | Thực thể |
 |---|---|
@@ -122,7 +122,6 @@ Chủ xe tạo trên web để người khác lái xe vào hoặc ra; chủ xe c
 | code_hmac | Mã dạng băm |
 | created_at | Lúc tạo |
 | expires_at | Lúc hết hạn |
-| failed_attempts | Số lần quét sai (0–5) |
 | used_at | Lúc đã dùng |
 | revoked_at | Lúc bị thu hồi |
 | valid_flag | Cột tự tính, bằng 1 khi mã chưa dùng và chưa bị thu hồi |
@@ -237,7 +236,6 @@ Ghi **mọi** yêu cầu hợp lệ từ cổng, kể cả bị từ chối (là
 | EXIT_WITHOUT_SESSION | Xe ra mà không có lượt vào |
 | OVERSTAY | Xe đỗ quá giờ cho phép |
 | EXPIRED_PASS | Vé khách hết hạn khi xe còn trong trường |
-| CODE_LOCKED | Mã QR bị khóa do quét sai 5 lần |
 | BLACKLIST_HIT | Xe bị cấm cố vào |
 | MANUAL_OVERRIDE | Bảo vệ mở cổng thủ công |
 
@@ -247,7 +245,7 @@ Ghi **mọi** yêu cầu hợp lệ từ cổng, kể cả bị từ chối (là
 | alert_type | Loại cảnh báo |
 | created_at | Lúc tạo |
 | resolved_at | Lúc xử lý xong |
-| dedupe_session_id | Cột tự tính để mỗi lượt gửi xe có tối đa 1 cảnh báo mỗi loại (riêng MANUAL_OVERRIDE và CODE_LOCKED được nhiều lần: mỗi mã bị khoá sinh 1 cảnh báo, một lượt gửi xe có thể có 2 mã EXIT bị khoá) |
+| dedupe_session_id | Cột tự tính để mỗi lượt gửi xe có tối đa 1 cảnh báo mỗi loại (riêng MANUAL_OVERRIDE được nhiều lần: một lần lúc vào, một lần lúc ra) |
 
 #### AUDIT_LOG — Lịch sử admin sửa dữ liệu
 
@@ -264,7 +262,7 @@ Chỉ được thêm, không được sửa hay xóa.
 
 ---
 
-## Phần 2. Các quan hệ (37 quan hệ)
+## Phần 2. Các quan hệ (36 quan hệ)
 
 "Bắt buộc" là phải có; "có thể" là có hoặc không.
 
@@ -327,20 +325,19 @@ Chỉ được thêm, không được sửa hay xóa.
 | 28 | PARKING_SESSION — GATE_EVENT (lượt liên quan) | Một sự kiện có thể gắn với 0 hoặc 1 lượt gửi xe. |
 | 29 | CARD — GATE_EVENT (thẻ đã quẹt) | Một sự kiện có thể có 0 hoặc 1 thẻ. |
 | 30 | ACCESS_CODE — GATE_EVENT (mã hợp lệ của xe) | Một sự kiện có thể có 0 hoặc 1 mã thuộc đúng xe đó. |
-| 31 | ACCESS_CODE — GATE_EVENT (mã thực tế được quét) | Một sự kiện có thể có 0 hoặc 1 mã được quét, kể cả mã của xe khác. |
-| 32 | GUEST_PASS — GATE_EVENT (vé đã trình) | Một sự kiện có thể có 0 hoặc 1 vé khách. |
-| 33 | APP_USER — GATE_EVENT (bảo vệ mở cổng thủ công) | Một sự kiện có thể có 0 hoặc 1 bảo vệ thực hiện override. |
+| 31 | GUEST_PASS — GATE_EVENT (vé đã trình) | Một sự kiện có thể có 0 hoặc 1 vé khách. |
+| 32 | APP_USER — GATE_EVENT (bảo vệ mở cổng thủ công) | Một sự kiện có thể có 0 hoặc 1 bảo vệ thực hiện override. |
 
-Ở các quan hệ 27–33, mỗi thứ có thể xuất hiện trong nhiều sự kiện. Database bắt buộc lượt gửi xe, mã và vé ghi trong một sự kiện phải thuộc đúng xe của sự kiện đó.
+Ở các quan hệ 27–32, mỗi thứ có thể xuất hiện trong nhiều sự kiện. Database bắt buộc lượt gửi xe, mã và vé ghi trong một sự kiện phải thuộc đúng xe của sự kiện đó.
 
 ### Giám sát
 
 | # | Quan hệ | Ý nghĩa |
 |---|---|---|
-| 34 | PARKING_SESSION — ALERT (sinh cảnh báo) | Một cảnh báo có thể gắn với 0 hoặc 1 lượt gửi xe. |
-| 35 | GATE_EVENT — ALERT (sinh cảnh báo) | Một cảnh báo có thể gắn với 0 hoặc 1 sự kiện. Cảnh báo phải có ít nhất một trong hai (34 hoặc 35); có cả hai thì sự kiện phải thuộc đúng lượt đó. |
-| 36 | APP_USER — ALERT (xử lý cảnh báo) | Mỗi cảnh báo được xử lý bởi 0 hoặc 1 tài khoản. |
-| 37 | APP_USER — AUDIT_LOG (thay đổi dữ liệu) | Mỗi dòng lịch sử do đúng 1 tài khoản tạo ra. |
+| 33 | PARKING_SESSION — ALERT (sinh cảnh báo) | Một cảnh báo có thể gắn với 0 hoặc 1 lượt gửi xe. |
+| 34 | GATE_EVENT — ALERT (sinh cảnh báo) | Một cảnh báo có thể gắn với 0 hoặc 1 sự kiện. Cảnh báo phải có ít nhất một trong hai (33 hoặc 34); có cả hai thì sự kiện phải thuộc đúng lượt đó. |
+| 35 | APP_USER — ALERT (xử lý cảnh báo) | Mỗi cảnh báo được xử lý bởi 0 hoặc 1 tài khoản. |
+| 36 | APP_USER — AUDIT_LOG (thay đổi dữ liệu) | Mỗi dòng lịch sử do đúng 1 tài khoản tạo ra. |
 
 ---
 

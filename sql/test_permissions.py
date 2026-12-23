@@ -113,7 +113,7 @@ def _(c):
                                (role,))}
         eq(got, want, role)
     internal = q1(c, "SELECT COUNT(*) FROM mysql.procs_priv WHERE Routine_name IN "
-                     "('sp_gate_entry_core','sp_gate_exit_core','sp_code_failed_scan','sp_lock_vehicle_by_plate',"
+                     "('sp_gate_entry_core','sp_gate_exit_core','sp_lock_vehicle_by_plate',"
                      " 'fn_user_has_role','fn_is_app_actor','fn_audit_actor')")
     eq(internal, 0, 'grants on internal routines')
 
