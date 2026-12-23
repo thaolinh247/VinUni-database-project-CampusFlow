@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs every test suite. Suites 1, 2, 3 and 12 start from a freshly rebuilt database
+# Runs every test suite and stops at the first one that fails: every suite exits with a code
+# other than 0 when a check fails, and pipefail passes it through the filters below. Suites 1, 2, 3 and 12 start from a freshly rebuilt database
 # (test_constraints.sql writes rows directly, bypassing the procedures); suites 3-10 share one.
 # Load order: schema -> seed -> procedures -> triggers -> views -> roles.
 # Reloading procedures.sql or views.sql drops their routines / views and the grants on them,
@@ -34,7 +35,7 @@ summary() { grep -E "^(FAIL|ERROR)|^[0-9]+ passed"; }
 
 echo "== 1/12 constraint tests (test_constraints.sql)"
 fresh
-python3 run_tests.py test_constraints.sql | tail -1
+python3 run_tests.py test_constraints.sql | grep -E "^FAIL"
 
 echo "== 2/12 DB-level concurrency tests (test_concurrency_db.py)"
 fresh

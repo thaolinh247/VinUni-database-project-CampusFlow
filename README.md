@@ -49,7 +49,7 @@ The campus already uses license plate recognition (LPR) cameras. This project do
 
 **Entity management (web)**
 
-- FR10. Full CRUD (with search, filtering and sorting) for persons, vehicles and access policies; create/deactivate for permits, gates, lanes and blacklist entries. All queries use parameterized SQL.
+- FR10. Create, search (with filtering and sorting) and update persons, vehicles, access policies, permits, gates, lanes and blacklist entries. Records with history are deactivated, retired or revoked instead of deleted; only unused policies and bans that have not started can be deleted. All queries use parameterized SQL.
 - FR11. Let owners view their vehicle's entry/exit history and manage their access codes.
 
 **Monitoring and analytics**
@@ -67,7 +67,7 @@ The campus already uses license plate recognition (LPR) cameras. This project do
 
 - **Consistency:** each vehicle has at most one open session, enforced by a `UNIQUE` constraint on a generated column plus row locking (`SELECT ... FOR UPDATE`) with a fixed lock order (vehicle → session → code / permit / pass). The same generated-column technique enforces at most one valid access code per vehicle.
 - **Concurrency:** different vehicles are processed in parallel at different gates without unnecessary contention; requests for the same vehicle are serialized.
-- **Integrity:** primary keys, foreign keys (including composite FKs that tie sessions, codes, passes and events to the same vehicle) and `CHECK` constraints (e.g. exit time ≥ entry time; exactly one authorization source per session: permit XOR guest pass); schema normalized to 3NF, with each redundancy justified in [`docs/ERD_schema.md`](docs/ERD_schema.md).
+- **Integrity:** primary keys, foreign keys (including composite FKs that tie sessions, codes, passes and events to the same vehicle) and `CHECK` constraints (e.g. exit time ≥ entry time; exactly one authorization source per session: permit XOR guest pass); normalization analysed for all 17 relations: 15 are in BCNF under the unconditional functional dependencies; `vehicles` and `access_codes` deliberately keep one derived value each and are in 2NF. Every redundancy is documented in [`docs/ERD_schema.md`](docs/ERD_schema.md).
 - **Security:**
   - One MySQL account per role (`cf_guard`, `cf_owner`, `cf_admin`, `cf_analyst`) with least-privilege grants (MySQL roles in `sql/roles.sql`, column-level `UPDATE` for admins), plus `cf_auth`, which can only run the login lookup. The Flask backend keeps a separate connection pool for each account and runs every request with the account of the logged-in user's role, never with a shared privileged account.
   - Procedures run with `SQL SECURITY DEFINER`; the guard account can only execute the gate procedures and read masked views, owners only reach their own data through procedures, analysts only read analytical views.
@@ -76,7 +76,7 @@ The campus already uses license plate recognition (LPR) cameras. This project do
   - Website passwords hashed with bcrypt in the application layer; the database stores only the hash.
   - Access codes stored as a keyed HMAC computed in the application layer.
   - License plates and card UIDs stored as keyed HMAC-SHA256 (for lookup, one key per purpose), plates and phone numbers additionally encrypted with AES-256-GCM (`app/crypto.py`), and plates as a masked value for guards, never as raw text. Keys are kept outside the database and the repository.
-- **Auditability:** every gate request is logged in `gate_events`, including rejected ones (with a fixed list of reject reasons). `gate_events` and `audit_logs` are append-only (triggers), and every administrative change is recorded in `audit_logs` with the admin who made it (never password hashes, phone ciphertext or card UIDs).
+- **Auditability:** every well-formed gate request is logged in `gate_events`, including rejected ones (with a fixed list of reject reasons). `gate_events` and `audit_logs` are append-only (triggers), and every administrative change is recorded in `audit_logs` with the admin who made it (never password hashes, phone ciphertext or card UIDs).
 - **Performance:** indexes chosen from the query workload and measured with `EXPLAIN` / `EXPLAIN ANALYZE` before and after, at 10k and 100k gate events (1M as a stretch goal).
 - **Scalability:** supports N gates with N lanes each; a new gate or lane needs no schema change.
 - **Reproducibility:** the whole system can be rebuilt from the SQL scripts and seed data in this repository.
@@ -117,7 +117,8 @@ Main design decisions:
 - **Generated columns + `UNIQUE`** enforce "at most one" rules: `parking_sessions.open_flag` (one open session per vehicle), `access_codes.valid_flag` (one valid code per vehicle), `vehicles.active_plate` (one active row per plate), `gate_events.accepted_session_id` (one accepted IN and OUT event per session) and `alerts.dedupe_session_id` (one alert per session per type, except MANUAL_OVERRIDE and CODE_LOCKED).
 - **Snapshots at entry.** `parking_sessions.applied_person_type_id` and `applied_max_dwell_minutes` keep the values used at entry, so later changes to a person's type or a policy do not change old statistics or overstay checks.
 - **Access policies** are checked on entry only: the highest priority wins, then DENY over ALLOW, then the most specific policy; no match means ALLOW ([`sql/policy_select.sql`](sql/policy_select.sql)). Policies already used by a session are frozen and replaced by a new version.
-- **Exit is never blocked by expiry.** A vehicle whose permit or pass expired while on campus can still leave; only revoked or suspended credentials are rejected. Alerts never block exit.
+- **An inactive owner's vehicle cannot enter** by card, code or guard override (`OWNER_INACTIVE`); if it is already on campus it can still leave.
+- **Exit is never blocked by an expired permit or pass.** A vehicle whose permit or pass expired while on campus can still leave; only revoked or suspended credentials are rejected. Alerts never block exit.
 
 Relationships (summary):
 
@@ -161,11 +162,11 @@ Relationships (summary):
     ├── roles.sql              # MySQL roles r_guard, r_owner, r_admin, r_analyst, r_auth and their grants
     ├── create_accounts.py     # creates the cf_* login accounts from .env and gives each its role
     ├── policy_select.sql      # reference query for choosing the access policy
-    ├── test_constraints.sql   # constraint smoke tests (41 expected rejections)
+    ├── test_constraints.sql   # constraint smoke tests (40 expected rejections)
     ├── run_tests.py           # runs test_constraints.sql and reports PASS / FAIL
     ├── test_concurrency_db.py # DB-level race tests (same vehicle, same EXIT code)
     ├── test_procedures.py     # procedure tests (test plan P, R, Q, T)
-    ├── test_concurrency_procs.py # procedure race tests (test plan C1-C11, R27)
+    ├── test_concurrency_procs.py # procedure race tests (test plan C1-C11, C13-C15, R27)
     ├── test_audit.py          # triggers: append-only, audit actor and content, locked columns
     ├── test_admin_procs.py    # register vehicle, permit status, lift ban, resolve alert
     ├── test_actor_match.py    # every procedure with a user refuses a caller other than @app_user_id
@@ -182,7 +183,7 @@ Relationships (summary):
 
 ## ▶️ How to Run
 
-Requirements: MySQL 8.4 LTS (≥ 8.0.18; tests so far run on 8.0.46) and Python 3.
+Requirements: MySQL 8.4 LTS (≥ 8.0.18; all tests pass on 8.4.2, 8.0.46 and 26.10.0) and Python 3.
 
 ```bash
 pip install -r requirements.txt
@@ -255,7 +256,7 @@ python3 sql/to_dbml.py      # docs/erd/campusflow.dbml
 | Sun, Dec 13 | Team registration & topic selection | Finalize the topic, create the repository and README |
 | Dec 14 – Dec 17 | Requirements & conceptual design | Confirm current gate rules with security staff, define business rules, draft the ERD |
 | Fri, Dec 18 | Peer review | Review other teams' proposals, collect feedback on ours |
-| Dec 18 – Dec 24 | Logical & physical design, core implementation | Normalize to 3NF, write the DDL and seed data, implement the entry/exit procedures, access codes and guest passes, write integrity and concurrency tests alongside each procedure, set up roles and grants, build the gate simulator and the Flask skeleton |
+| Dec 18 – Dec 24 | Logical & physical design, core implementation | Normalize the schema, write the DDL and seed data, implement the entry/exit procedures, access codes and guest passes, write integrity and concurrency tests alongside each procedure, set up roles and grants, build the gate simulator and the Flask skeleton |
 | Fri, Dec 25 | Design document submission | ERD, DDL scripts, task division |
 | Dec 25 – Dec 26 | Finishing & performance | Finalize triggers and scheduled events, views and reports, indexing benchmarks (10k and 100k events), dashboard, demo rehearsal |
 | Sun, Dec 27 | Final submission | Report (PDF), slides (PDF), final code on GitHub |

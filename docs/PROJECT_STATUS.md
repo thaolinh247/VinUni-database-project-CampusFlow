@@ -1,4 +1,4 @@
-# CampusFlow — project status (Dec 22, 2026)
+# CampusFlow — project status (Dec 23, 2026)
 
 COMP3030 final project. One MySQL database shared by every campus gate: access control
 lives in the data, so a vehicle can leave through any gate and the database itself
@@ -13,14 +13,14 @@ Dec 20-22 (branch `feature/security-testing`), what changed, and what is still o
 
 | Layer | Files | State |
 |---|---|---|
-| Schema (ERD v3.2) | `sql/schema.sql`, `sql/seed_minimal.sql` | done; 17 tables, 3NF with justified redundancy (`docs/ERD_schema.md`) |
+| Schema (ERD v3.2) | `sql/schema.sql`, `sql/seed_minimal.sql` | done; 17 tables; 15 in BCNF under the unconditional FDs, `vehicles` and `access_codes` in 2NF by choice (`docs/ERD_schema.md`) |
 | Gate and business procedures | `sql/procedures.sql` | done; entry / exit, overrides, access codes, guest passes, permits (issue, suspend / revoke), vehicle registration and sale, bans, alerts |
 | Security triggers | `sql/triggers.sql` | **new**; append-only logs, audit, locked columns, system actor |
 | Read paths | `sql/views.sql` | **new**; guard and analyst views, owner procedures, login lookup |
 | Roles and grants | `sql/roles.sql`, `sql/create_accounts.py` | **new**; five least-privilege roles and login accounts |
 | Application layer | `app/config.py`, `app/crypto.py`, `app/db.py` | **new**; connection settings, HMAC / AES-GCM, pooled connections per role |
 | Gate simulator | `sim/gate_simulator.py` | **new**; multi-threaded gate traffic through the real procedures |
-| Tests | `sql/run_all_tests.sh` (12 suites) | 234 automated checks + a simulator run, all passing on MySQL 8.0.46 (over the socket and over TCP) |
+| Tests | `sql/run_all_tests.sh` (12 suites) | 240 automated checks + a simulator run, all passing on MySQL 8.4.2, 8.0.46 and 26.10.0 |
 | Web app (Flask) | — | not started; `app/db.py` and `app/crypto.py` are ready for it |
 | Scheduled events (FR13) | — | not started, no owner yet |
 | Indexes / benchmark | — | not started; the simulator can generate 10k / 100k gate events |
@@ -95,6 +95,22 @@ The database name is fixed: `campusflow`.
 
 ---
 
+**Design-review fixes (Dec 23)**
+
+| Problem | Fix |
+|---|---|
+| `run_tests.py` and `test_concurrency_db.py` ended with exit code 0 even when a check failed | both exit with 1; `run_all_tests.sh` stops at the first failing suite |
+| A negative test passed on any MySQL error | each names its error number and constraint / column / trigger message (`EXPECT FAIL 1062 uq_...`) |
+| An admin edit of an unused policy could overlap its first use: the session kept 30 minutes, the policy said 60 | the policy is read `FOR SHARE` in `sp_gate_entry_core` (test C15, new invariant) |
+| A guard override could be replayed without a valid actor | the caller is checked before the idempotency lookup (M6) |
+| An INACTIVE owner's vehicle could still enter by QR code or override | rejected with `OWNER_INACTIVE`; exit unchanged (R23b) |
+| An exit that arrived before the entry committed failed with error 3819 | exit time is never earlier than entry time (X2) |
+| A sale revoked permits without auditing them | one `audit_logs` row per permit (P5) |
+| Overstay was detected up to 59 s late | the views compare timestamps, not whole minutes (X3) |
+| The simulator ignored every guest-pass error | only "already on campus" is expected; anything else fails the run |
+
+After pulling, reload `procedures.sql` and `views.sql`, then `roles.sql` (no table change).
+
 ## 4. How to run
 
 ```bash
@@ -124,7 +140,9 @@ The MySQL server must run in campus time: `time_zone = '+07:00'`.
   `sp_issue_guest_pass` still returns a raw `Duplicate entry` error when two guards issue a
   pass for the same new plate at the same instant (data stays correct; message only).
 - **Web (Le Hai Ngoc):** use `app/db.py` (one pool per account, `request_connection(pool, user_id)`);
-  direct INSERT / UPDATE must `commit()`; never test `if user_id:` (the system actor is 0);
+  direct INSERT / UPDATE must `commit()`; **every writing procedure first COMMITs whatever is pending**
+  on the connection, so never call one in the middle of a multi-step write (put the steps in one procedure);
+  new reject reason `OWNER_INACTIVE`; never test `if user_id:` (the system actor is 0);
   login = `cf_auth` pool + `sp_auth_lookup` + bcrypt check; gates must send a new
   `request_id` after `REQUEST_CONFLICT`.
 - **Analytics:** analyst views are `v_an_sessions`, `v_an_events`, `v_an_alerts`; names and
@@ -137,7 +155,7 @@ The MySQL server must run in campus time: `time_zone = '+07:00'`.
 
 | Item | Status |
 |---|---|
-| Scheduled events (FR13: revoke expired codes, OVERSTAY, EXPIRED_PASS) | no owner; system actor ready for them |
+| Scheduled events (FR13: revoke expired codes, OVERSTAY, EXPIRED_PASS) | no owner; system actor ready for them. Lock order vehicle → session → code / pass and re-check after locking; use the same overstay rule as the views (`NOW(3) > entry_time + INTERVAL limit MINUTE`). The gate checks `revoked_at` before `expires_at`, so a code revoked by the event would be reported as CODE_REVOKED: keep CODE_EXPIRED for it |
 | Procedure definer | still `root`; a locked `cf_definer` account would be tighter (accepted risk for now) |
 | Analyst view names | to confirm with the reports owner |
 | Separate gate account (`cf_gate`) | not split; the simulator and guard web share `cf_guard` |

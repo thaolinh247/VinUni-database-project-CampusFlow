@@ -39,7 +39,7 @@ SELECT s.session_id, s.vehicle_id, v.plate_masked, vt.name AS vehicle_type,
        TIMESTAMPDIFF(MINUTE, s.entry_time, NOW(3)) AS minutes_on_campus,
        s.applied_max_dwell_minutes AS max_dwell_minutes,
        (s.applied_max_dwell_minutes IS NOT NULL
-        AND TIMESTAMPDIFF(MINUTE, s.entry_time, NOW(3)) > s.applied_max_dwell_minutes) AS overstaying
+        AND NOW(3) > s.entry_time + INTERVAL s.applied_max_dwell_minutes MINUTE) AS overstaying
 FROM parking_sessions s
 JOIN vehicles v       ON v.vehicle_id = s.vehicle_id
 JOIN vehicle_types vt ON vt.vehicle_type_id = v.vehicle_type_id
@@ -117,7 +117,7 @@ SELECT s.session_id, vt.name AS vehicle_type, pt.name AS person_type,
        (s.exit_lane_id IS NOT NULL AND lo.gate_id <> li.gate_id) AS cross_gate,
        s.applied_max_dwell_minutes AS max_dwell_minutes,
        (s.applied_max_dwell_minutes IS NOT NULL
-        AND TIMESTAMPDIFF(MINUTE, s.entry_time, COALESCE(s.exit_time, NOW(3))) > s.applied_max_dwell_minutes)
+        AND COALESCE(s.exit_time, NOW(3)) > s.entry_time + INTERVAL s.applied_max_dwell_minutes MINUTE)
          AS overstayed
 FROM parking_sessions s
 JOIN vehicles v        ON v.vehicle_id = s.vehicle_id

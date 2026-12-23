@@ -202,6 +202,9 @@ def override_exit(c, lane, plate, guard_id, reason='guard check', rid=None):
 # ---------------- invariants ----------------
 
 INVARIANTS = {
+    'dwell limit stored on a session equals the one of its policy (used policies are frozen)':
+        "SELECT COUNT(*) FROM parking_sessions s JOIN access_policies p ON p.policy_id = s.policy_id "
+        "WHERE NOT (s.applied_max_dwell_minutes <=> p.max_dwell_minutes)",
     'at most one open session per vehicle':
         "SELECT COUNT(*) FROM (SELECT vehicle_id FROM parking_sessions WHERE exit_time IS NULL "
         "GROUP BY vehicle_id HAVING COUNT(*) > 1) x",

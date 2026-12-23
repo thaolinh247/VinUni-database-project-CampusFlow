@@ -1,4 +1,4 @@
-"""Procedure-level concurrency tests for CampusFlow (docs/test_plan.md C1-C11, C13, C14, R27).
+"""Procedure-level concurrency tests for CampusFlow (docs/test_plan.md C1-C11, C13-C15, R27).
 
 Threads with their own connections are released at the same instant (threading.Barrier)
 and call the real procedures, like gates and browser tabs would. Each scenario runs
@@ -8,6 +8,7 @@ A deadlock or any unexpected error fails the test.
 Run after test_procedures.py's setup (fresh schema + seed + procedures.sql):
   python3 test_concurrency_procs.py
 """
+import itertools
 import os
 import random
 import sys
@@ -17,6 +18,7 @@ import mysql.connector
 from proc_testlib import *
 
 ROUNDS = int(os.environ.get('ROUNDS', 50))
+c15_round = itertools.count()
 last_race = {'seconds': 0.0}
 failures = []
 
@@ -322,6 +324,39 @@ def _(c):
     if reg[0] != 'refused' or 'already ACTIVE' not in reg[1]: return f'registration not refused: {reg}'
     rows = q(c, "SELECT owner_person_id FROM vehicles WHERE plate_hmac = %s AND status = 'ACTIVE'", (r.plate,))
     if rows != [(buyer,)]: return f'ACTIVE rows {rows}'
+
+
+
+@scenario('C15 admin edits an unused policy while the first session is opened with it')
+def _(c):
+    r = registered(c, ptype=TRAINEE)
+    pid = ex(c, "INSERT INTO access_policies (person_type_id, action, priority, max_dwell_minutes) "
+                "VALUES (%s,'ALLOW',50,30)", (TRAINEE,))
+    edit = "UPDATE access_policies SET max_dwell_minutes = 60 WHERE policy_id = %s"
+
+    def slow_edit(k):                                        # the edit is still uncommitted when the entry runs
+        cur = k.cursor(); cur.execute(edit, (pid,)); held.set(); time.sleep(0.03); k.commit(); cur.close()
+        return 'edited'
+
+    def entry_after_edit(k):
+        held.wait(5)
+        return entry(k, MAIN_IN, r.plate, card=r.card)
+    try:
+        held = threading.Event()
+        if next(c15_round) % 2:                              # half the rounds: forced overlap; half: free race
+            res = race(slow_edit, entry_after_edit)
+        else:
+            res = race(lambda k: ex(k, edit, (pid,)) or 'edited',
+                       lambda k: entry(k, MAIN_IN, r.plate, card=r.card))
+        if errors(res): return f'errors {errors(res)}'
+        if accepted(res) != 1: return f'entry not accepted: {res}'
+        limits = q(c, "SELECT s.applied_max_dwell_minutes, p.max_dwell_minutes FROM parking_sessions s "
+                      "JOIN access_policies p ON p.policy_id = s.policy_id WHERE s.policy_id = %s", (pid,))
+        want = 60 if res[0] == 'edited' else 30              # refused edit: the session came first
+        if limits != [(want, want)]: return f'{res}: session / policy limits {limits}'
+    finally:
+        ex(c, "UPDATE access_policies SET status = 'INACTIVE' WHERE policy_id = %s", (pid,))
+
 
 print(f'{len(failures)} failed')
 sys.exit(1 if failures else 0)

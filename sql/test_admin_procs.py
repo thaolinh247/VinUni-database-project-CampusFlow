@@ -140,6 +140,19 @@ def _(c):
     eq(q1(c, "SELECT status FROM permits WHERE permit_id = %s", (r.permit,)), 'ACTIVE', 'unchanged')
 
 
+@test('P5 a sale audits every permit it revokes, with the old status and the admin')
+def _(c):
+    adm = admin(c)
+    r = registered(c, permit_until='2027-01-01')
+    second = call(c, 'sp_issue_permit', adm, r.vehicle, '2027-01-01', None, None)[4]
+    call(c, 'sp_set_permit_status', adm, second, 'SUSPENDED')
+    call(c, 'sp_transfer_vehicle', adm, r.vehicle, person(c), None)
+    for permit, old in ((r.permit, 'ACTIVE'), (second, 'SUSPENDED')):
+        last = audit_rows(c, 'permits', permit)[-1]
+        eq((last[0], last[1], json.loads(last[2]), json.loads(last[3])),
+           (adm, 'UPDATE', {'status': old}, {'status': 'REVOKED', 'cause': 'vehicle_transfer'}), f'permit {permit}')
+
+
 # ---------------------------------------------------------------- lift ban
 
 def ban(c, vehicle, valid_from=None):

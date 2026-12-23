@@ -109,5 +109,30 @@ def _(c):
     eq((res, why), ('ACCEPTED', None), 'sp_entry without @app_user_id')
 
 
+@test('M6 replay of an override: same guard gets the old answer; no actor, another guard, a disabled account: refused')
+def _(c):
+    g, other = guard(c), guard(c)
+    r = registered(c)
+    for proc, lane in (('sp_guard_override_entry', MAIN_IN), ('sp_guard_override_exit', MAIN_OUT)):
+        args = (uid('req'), lane, r.plate, g, 'check', None, None, None)
+        first = call(c, proc, *args)[5:]
+        eq(first[0], 'ACCEPTED', proc)
+        events = q1(c, "SELECT COUNT(*) FROM gate_events")
+        eq(call(c, proc, *args)[5:], first, f'{proc}: same guard replays')
+
+        def replay_as(actor):
+            set_actor(c, actor)
+            try:
+                return refused(c, f"CALL {proc}(%s,%s,%s,%s,%s,@a,@b,@c)", args[:5])
+            finally:
+                set_actor(c, None)
+        for wrong in (None, other):
+            check('does not match @app_user_id' in replay_as(wrong), f'{proc}: actor {wrong}')
+        ex(c, "UPDATE app_users SET is_active = FALSE WHERE user_id = %s", (g,))
+        check('not an active GUARD' in replay_as(g), f'{proc}: disabled account')
+        ex(c, "UPDATE app_users SET is_active = TRUE WHERE user_id = %s", (g,))
+        eq(q1(c, "SELECT COUNT(*) FROM gate_events"), events, f'{proc}: nothing logged by the replays')
+
+
 if __name__ == '__main__':
     suite.run([INVARIANT_CHECK])

@@ -49,7 +49,7 @@ Sinh viên, học viên, giảng viên, cán bộ. Khách và shipper **không**
 | full_name | Họ tên |
 | email | Email (không trùng) |
 | phone_enc | Số điện thoại đã mã hóa |
-| status | ACTIVE / INACTIVE (không bao giờ xóa người, chỉ chuyển INACTIVE) |
+| status | ACTIVE / INACTIVE (không bao giờ xóa người, chỉ chuyển INACTIVE; khi đó xe của họ không vào được bằng thẻ, mã QR hay bảo vệ mở cổng, nhưng xe đang trong trường vẫn ra được) |
 
 #### APP_USER — Tài khoản đăng nhập web
 
@@ -214,7 +214,7 @@ Xe vào thì mở lượt, xe ra thì đóng lượt.
 
 #### GATE_EVENT — Nhật ký cổng
 
-Ghi **mọi** lần xe đến cổng, kể cả bị từ chối. Chỉ được thêm, không được sửa hay xóa.
+Ghi **mọi** yêu cầu hợp lệ từ cổng, kể cả bị từ chối (làn không tồn tại thì báo lỗi, không ghi). Chỉ được thêm, không được sửa hay xóa.
 
 | Thuộc tính | Ý nghĩa |
 |---|---|
@@ -222,7 +222,7 @@ Ghi **mọi** lần xe đến cổng, kể cả bị từ chối. Chỉ được
 | request_id | Mã yêu cầu từ cổng (không trùng: cổng gửi lại cùng yêu cầu thì không bị xử lý 2 lần) |
 | direction | Chiều yêu cầu: IN / OUT |
 | result | ACCEPTED (chấp nhận) / REJECTED (từ chối) |
-| reject_reason | Lý do từ chối, theo danh sách mã cố định (ví dụ BLACKLISTED, WRONG_DIRECTION, UNKNOWN_CARD = quẹt thẻ lạ, NO_CREDENTIAL = không trình gì) |
+| reject_reason | Lý do từ chối, theo danh sách mã cố định (ví dụ BLACKLISTED, WRONG_DIRECTION, UNKNOWN_CARD = quẹt thẻ lạ, NO_CREDENTIAL = không trình gì, OWNER_INACTIVE = chủ xe đã bị ngừng hoạt động) |
 | override_reason | Lý do khi bảo vệ mở cổng thủ công |
 | event_time | Thời điểm |
 | accepted_session_id | Cột tự tính, bằng lượt gửi xe khi sự kiện được chấp nhận; nhờ đó mỗi lượt có tối đa 1 lần vào và 1 lần ra được chấp nhận |

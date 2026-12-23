@@ -15,12 +15,13 @@ a real gate would call (README: hardware is simulated, not integrated).
    Mixed in on purpose: unknown plates, unknown cards, wrong-direction lanes, identical retries
    (must replay the first answer), a request id reused for another request (must be
    REQUEST_CONFLICT), and the races that random picks create (two gates, one vehicle).
-3. Check: throughput, latency, result / reject-reason counts; then every invariant in
-   proc_testlib.INVARIANTS and "one gate_events row per request id". Exit code 1 if any fails.
+3. Check: throughput, latency, result / reject-reason counts; then the state invariants in
+   proc_testlib.INVARIANTS (no access codes are used here, so the code ones hold trivially) and "one gate_events row per request id". Exit code 1 if any fails.
 
 Keys: CF_* keys from the environment / .env (app/crypto.load_keys); --ephemeral-keys makes
 throwaway keys (fine for tests and benchmarks, the seeded plates cannot be looked up later).
-Times are real (NOW), so the seed policy "side gate closed 22:00-06:00" applies at night.
+Times are real (NOW), so the seed policy "side gate closed 22:00-06:00" applies at night
+and far more requests are rejected then: compare runs made at the same time of day.
 """
 import argparse
 import base64
@@ -33,6 +34,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, 'app'), os.path.join(ROOT, 'sql')]
+import mysql.connector  # noqa: E402
 import config  # noqa: E402
 import crypto  # noqa: E402
 import db  # noqa: E402
@@ -137,6 +139,7 @@ class Stats:
         self.latency = []
         self.request_ids = set()
         self.errors = collections.Counter()
+        self.refused_passes = 0       # guest already on campus: expected, reported only
 
     def add(self, rid, outcome, seconds):
         with self.lock:
@@ -185,8 +188,12 @@ def worker(n, args, keys, w, pool, stats, rng, deadline_count):
                 try:
                     issue_pass(v)
                     v['pass_ok'] = True
-                except Exception as e:                         # e.g. the guest is inside after a race
-                    stats.errors['guest pass refused: ' + getattr(e, 'msg', str(e))[:60]] += 1
+                except mysql.connector.Error as e:
+                    # Only refusal this workload can cause: another thread let the guest in first.
+                    # Anything else (deadlock, connection, crypto, SQL ...) is an unexpected error.
+                    if e.sqlstate != '45000' or 'already on campus' not in (e.msg or ''):
+                        raise
+                    stats.refused_passes += 1
                     continue
             wrong = rng.random() < 0.02
             proc = 'sp_exit' if inside else 'sp_entry'
@@ -251,6 +258,13 @@ def main():
         keys = crypto.load_keys()
     rng = random.Random(args.seed)
 
+    with db.request_connection(root_pool(), None) as c:
+        cur = c.cursor()
+        cur.execute("SELECT VERSION(), DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i')")
+        version, now = cur.fetchone()
+    print(f'MySQL {version}, server time {now}; {args.vehicles} vehicles, {args.guests} guests, '
+          f'{args.requests} requests, {args.threads} threads, seed {args.seed}')
+
     t0 = time.perf_counter()
     w = seed(args, keys, rng)
     print(f'seeded {len(w.registered)} registered vehicles, {len(w.guests)} guest plates '
@@ -278,16 +292,18 @@ def main():
           f'= {len(lat) / elapsed:.0f}/s; latency p50 {pct(.5):.1f} ms, p95 {pct(.95):.1f} ms, p99 {pct(.99):.1f} ms')
     for outcome, n in stats.results.most_common():
         print(f'  {n:7d}  {outcome}')
+    print(f'{len(stats.request_ids)} distinct request ids; '
+          f'{stats.refused_passes} guest passes refused (guest already on campus)')
     for err, n in stats.errors.most_common():
         print(f'  error x{n}: {err}')
     problems = check_database(stats)
     for p in problems:
         print('FAIL |', p)
-    unexpected = sum(n for e, n in stats.errors.items() if not e.startswith('guest pass refused'))
+    unexpected = sum(stats.errors.values())
     if unexpected:
         print(f'FAIL | {unexpected} unexpected errors')
     ok = not problems and not unexpected
-    print('PASS | invariants hold, every request logged once' if ok else 'simulation FAILED')
+    print('PASS | state invariants hold, every request logged once' if ok else 'simulation FAILED')
     sys.exit(0 if ok else 1)
 
 
