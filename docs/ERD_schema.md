@@ -150,7 +150,7 @@ Implementation rules:
 - The vehicle row is always locked by PRIMARY KEY (`sp_lock_vehicle_by_plate` looks the plate up without a lock, locks the row, re-checks it is still ACTIVE). Locking through the `active_plate` index deadlocked with `sp_transfer_vehicle` (found by test C11).
 - Idempotency: a known request_id returns the stored result; two identical request_ids at the same instant → the loser catches the duplicate key on `gate_events.request_id` and returns the winner's result.
 - Entry check order: lane direction → gate / lane ACTIVE → blacklist → vehicle known → no open session → credential → owner ACTIVE → permit (or guest pass) → policy. Exit: lane direction → gate / lane ACTIVE → vehicle known → open session → credential (REVOKED / SUSPENDED rejected, validity windows not checked).
-- Card and code both presented → the card is used.
+- Card and code both presented (entry and exit) → the card alone decides and the code is ignored, by design: a refused card is not rescued by a valid code, and the event is logged with the card's result and no code_id. The ignored code is not marked used; if the request is accepted, the vehicle's valid code of that type is revoked as in any session change (see below).
 - An unusable code (UNKNOWN_CODE, CODE_MISMATCH, CODE_WRONG_TYPE, CODE_USED, CODE_REVOKED, CODE_EXPIRED) is rejected and logged. There is no lock-out: the token has 128 random bits, and a lock-out would let anyone at the gate disable another driver's valid code (test R9).
 - Alerts: DUPLICATE_ENTRY and EXPIRED_PASS once per session; BLACKLIST_HIT once per plate while unresolved; EXIT_WITHOUT_SESSION on every exit scan with no open session; MANUAL_OVERRIDE for each accepted override (a refused override is only logged).
 
@@ -172,6 +172,7 @@ Implementation rules:
 - `sp_revoke_access_code` and code creation: the caller must be the vehicle's owner.
 - persons.person_type_id is not VISITOR/DELIVERY; guest_passes.person_type_id is VISITOR or DELIVERY.
 - Guest passes only for vehicles with no owner (checked at issue time; a guest vehicle that later gets an owner keeps its old passes as history).
+- One usable guest pass per vehicle, and the latest issue wins: a new pass revokes any unused ACTIVE pass of the vehicle, even one another guard has just issued, and its visitor type and valid_until apply (tests R6c, C16). Both calls succeed and the first guard is not notified; the replaced pass stays as a REVOKED row with its `issued_by`. The rule lets a guard correct a pass by issuing it again. A vehicle on campus cannot get a new pass, so a pass in use is never replaced.
 - Giving an owner to an ownerless vehicle revokes all its ACTIVE guest passes in the same transaction. Entry with a guest pass also checks vehicles.owner_person_id IS NULL (defence in depth), so an old pass can never bypass the registered-vehicle rules.
 - What is checked on entry and on exit (decision §9.10). Times are compared with NOW(3) on every scan; the scheduled revoke-expired-codes event is cleanup only: an expired code is rejected with CODE_EXPIRED whether or not the event has revoked it.
 
