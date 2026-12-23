@@ -1,5 +1,5 @@
 -- =====================================================================
--- CampusFlow — MySQL roles and least-privilege grants (ERD v3.2)
+-- CampusFlow — MySQL roles and least-privilege grants (ERD v3.3)
 -- Run LAST, after schema, seed, procedures, triggers and views:
 --   mysql -u root campusflow < roles.sql
 -- Run it again every time procedures.sql or views.sql is reloaded: those files drop and

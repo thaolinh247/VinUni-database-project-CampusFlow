@@ -1,4 +1,4 @@
-# Giải thích ERD — CampusFlow (bản v3.2, 20/12/2026)
+# Giải thích ERD — CampusFlow (bản v3.3, 23/12/2026)
 
 Hệ thống quản lý xe ra vào nhiều cổng của VinUni.
 
@@ -113,7 +113,7 @@ Thẻ của một người, dùng lâu dài để quẹt ở cổng.
 
 #### ACCESS_CODE — Mã QR cho người khác lái xe
 
-Chủ xe tạo trên web để người khác lái xe vào hoặc ra; chủ xe cũng hủy được mã bất cứ lúc nào. Người tạo mã **luôn là chủ xe**, nên bảng không lưu cột người tạo. Mã gắn với **xe**, không gắn với người lái. Mỗi mã chỉ dùng 1 lần, hết hạn sau 1 giờ, quét sai 5 lần thì bị khóa. Mỗi xe có tối đa 1 mã còn hiệu lực.
+Chủ xe tạo trên web để người khác lái xe vào hoặc ra; chủ xe cũng hủy được mã bất cứ lúc nào. Người tạo mã **luôn là chủ xe**, nên bảng không lưu cột người tạo. Mã gắn với **xe**, không gắn với người lái. Mỗi mã chỉ dùng 1 lần, hết hạn sau 1 giờ. Quét sai không làm khóa mã. Mỗi xe có tối đa 1 mã còn hiệu lực.
 
 | Thuộc tính | Ý nghĩa |
 |---|---|

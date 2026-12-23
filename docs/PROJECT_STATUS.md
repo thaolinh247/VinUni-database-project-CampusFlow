@@ -13,14 +13,14 @@ Dec 20-22 (branch `feature/security-testing`), what changed, and what is still o
 
 | Layer | Files | State |
 |---|---|---|
-| Schema (ERD v3.2) | `sql/schema.sql`, `sql/seed_minimal.sql` | done; 17 tables; 15 in BCNF under the unconditional FDs, `vehicles` and `access_codes` in 2NF by choice (`docs/ERD_schema.md`) |
+| Schema (ERD v3.3) | `sql/schema.sql`, `sql/seed_minimal.sql` | done; 17 tables; 15 in BCNF under the unconditional FDs, `vehicles` and `access_codes` in 2NF by choice (`docs/ERD_schema.md`) |
 | Gate and business procedures | `sql/procedures.sql` | done; entry / exit, overrides, access codes, guest passes, permits (issue, suspend / revoke), vehicle registration and sale, bans, alerts |
 | Security triggers | `sql/triggers.sql` | **new**; append-only logs, audit, locked columns, system actor |
 | Read paths | `sql/views.sql` | **new**; guard and analyst views, owner procedures, login lookup |
 | Roles and grants | `sql/roles.sql`, `sql/create_accounts.py` | **new**; five least-privilege roles and login accounts |
 | Application layer | `app/config.py`, `app/crypto.py`, `app/db.py` | **new**; connection settings, HMAC / AES-GCM, pooled connections per role |
 | Gate simulator | `sim/gate_simulator.py` | **new**; multi-threaded gate traffic through the real procedures |
-| Tests | `sql/run_all_tests.sh` (12 suites) | 238 automated checks + a simulator run, all passing on MySQL 8.4.2 and 8.0.46 (not yet rerun on 26.10.0 after the second review) |
+| Tests | `sql/run_all_tests.sh` (12 suites) | 238 automated checks + a simulator run, all passing on MySQL 8.4.2 and 8.0.46 |
 | Web app (Flask) | — | not started; `app/db.py` and `app/crypto.py` are ready for it |
 | Scheduled events (FR13) | — | not started, no owner yet |
 | Indexes / benchmark | — | not started; the simulator can generate 10k / 100k gate events |
@@ -119,6 +119,8 @@ The database name is fixed: `campusflow`.
 | An EXIT code could be older than its session and be refused with CREDENTIAL_MISMATCH | `created_at` is raised to the entry time (X4) |
 | A code revoked after it expired was reported as CODE_REVOKED | CODE_EXPIRED (R32) |
 | Two guards with the same new plate: one got a raw `Duplicate entry`, and the simulator run failed now and then | `sp_issue_guest_pass` retries on the winner's row (C16) |
+| `run_all_tests.sh` left the `cf_*` accounts dropped, so with a filled `.env` suite 12 and the simulator failed with `Access denied` | the script creates them again from `.env` after suite 9 |
+| `sp_owner_codes` showed REVOKED for a code the gate reports as CODE_EXPIRED | same rule in both places (R32) |
 | The simulator compared only ACCEPTED / REJECTED on a replay | it compares result, reject reason and session id, and prints where every iteration went |
 
 **Simplification (Dec 23, schema v3.3)**
@@ -144,7 +146,7 @@ mysql -u root -p campusflow < sql/views.sql
 mysql -u root -p campusflow < sql/roles.sql     # always last; re-run after reloading procedures / views
 python3 sql/create_accounts.py
 
-bash sql/run_all_tests.sh             # dev server only: rebuilds campusflow, creates / drops cf_* accounts
+bash sql/run_all_tests.sh             # dev server only: rebuilds campusflow, replaces cf_* accounts, restores them from .env
 python3 sim/gate_simulator.py --vehicles 200 --guests 40 --requests 10000 --threads 8
 ```
 

@@ -55,7 +55,7 @@ Every test also checks the log: exactly one `gate_events` row per request_id, wi
 | R26 | Owner revokes a code while the vehicle is on campus | Code revoked; session stays open until a real exit |
 | R27 | Two admins issue overlapping permits for one vehicle at the same instant | Exactly one succeeds (vehicle row lock; trigger as backstop) |
 | R31 | Permit used at entry revoked while on campus, replacement permit issued, owner creates an EXIT code | Refused, no code issued; card exit rejected PERMIT_INVALID; guard override lets the vehicle out (Dec 23) |
-| R32 | Expired EXIT code already revoked by the cleanup event | Rejected CODE_EXPIRED, not CODE_REVOKED (Dec 23) |
+| R32 | Expired code revoked later, by the cleanup event or by a new code; and a code cancelled while still valid | Gate CODE_EXPIRED and `sp_owner_codes` EXPIRED; the cancelled code stays CODE_REVOKED / REVOKED (Dec 23) |
 | X4 | EXIT code requested before the entry committed | created_at = entry_time; the code works (Dec 23) |
 | Q1 | Guest vehicle with 2 old guest-pass sessions is registered to B; B opens owner history | B sees only sessions with B's vehicle permit (none of the guest sessions) |
 | Q2 | Per-type statistics after Q1 | The 2 old sessions still count as VISITOR/DELIVERY, not as B's type |

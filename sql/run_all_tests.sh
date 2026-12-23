@@ -5,8 +5,9 @@
 # Load order: schema -> seed -> procedures -> triggers -> views -> roles.
 # Reloading procedures.sql or views.sql drops their routines / views and the grants on them,
 # so roles.sql must always run after them (fresh() does).
-# WARNING: drops and recreates the `campusflow` database, and creates then drops the
-# cf_* MySQL accounts (test_permissions.py) — run it on a development server only.
+# WARNING: drops and recreates the `campusflow` database, and replaces the cf_* MySQL accounts
+# (test_permissions.py), then creates them again with the passwords in .env — run it on a
+# development server only.
 #   bash sql/run_all_tests.sh
 # Connection settings come from app/config.py (environment or .env): CF_DB_HOST / CF_DB_PORT or
 # CF_DB_SOCKET (auto-detected on Linux and macOS), CF_SETUP_USER / CF_SETUP_PASSWORD. The mysql
@@ -30,6 +31,17 @@ fresh() {
   $MYSQL campusflow < triggers.sql
   $MYSQL campusflow < views.sql
   $MYSQL campusflow < roles.sql
+}
+# test_permissions.py drops the cf_* accounts when it ends. Create them again from .env, so that
+# the simulator below and the web app can still log in. Nothing to do if .env has no passwords
+# (the simulator then uses the setup account); an incomplete set stops the run with a message.
+restore_accounts() {
+  if python3 -c "import os, sys; sys.path.insert(0, '../app'); import config; config.load_dotenv()
+sys.exit(not any(k.startswith('CF_DB_PASSWORD_') and v for k, v in os.environ.items()))"; then
+    python3 create_accounts.py
+  else
+    echo "no CF_DB_PASSWORD_* set: cf_* accounts not created"
+  fi
 }
 summary() { grep -E "^(FAIL|ERROR)|^[0-9]+ passed"; }
 
@@ -61,7 +73,10 @@ echo "== 8/12 owner sees only own data (test_owner_isolation.py)"
 python3 test_owner_isolation.py | summary
 
 echo "== 9/12 least privilege with the real accounts, login lookup (test_permissions.py)"
-python3 test_permissions.py | summary
+permissions=0
+python3 test_permissions.py | summary || permissions=$?
+restore_accounts                       # also when the suite failed
+[ "$permissions" -eq 0 ] || exit "$permissions"
 
 echo "== 10/12 pooled connections do not leak user / transaction (../app/test_connection_reuse.py)"
 python3 ../app/test_connection_reuse.py | summary

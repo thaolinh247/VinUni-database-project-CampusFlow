@@ -1,5 +1,5 @@
 -- =====================================================================
--- CampusFlow — stored procedures (ERD v3.2)
+-- CampusFlow — stored procedures (ERD v3.3)
 -- Run after schema.sql (+ seed_minimal.sql):  mysql -u root campusflow < procedures.sql
 -- Rules implemented here are listed in docs/ERD_schema.md
 -- ("Rules enforced in procedures / triggers"); tests: test_procedures.py,
