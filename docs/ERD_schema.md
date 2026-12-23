@@ -1,7 +1,7 @@
 # CampusFlow — ERD v3.2 & relational schema (Dec 20)
 
 Source of truth: `sql/schema.sql`. The "Schema" section below is generated from the live database by `schema_doc.py`, so it matches the SQL exactly; regenerate it after every schema change.
-Tests on MySQL 8.4.2, 8.0.46 and 26.10.0: `test_constraints.sql` (run with `sql/run_tests.py`) — all 40 expected rejections fire on the intended constraint or trigger (checked by error number and name); `test_concurrency_db.py` — two threads racing on the same vehicle's entry and on the same EXIT code, exactly one wins in 20/20 rounds each. Procedures: `sql/procedures.sql` (section "Procedures" below); `test_procedures.py` (58 checks) and `test_concurrency_procs.py` (17 race scenarios) pass, see `docs/test_plan.md`.
+Tests on MySQL 8.4.2, 8.0.46 and 26.10.0: `test_constraints.sql` (run with `sql/run_tests.py`) — all 40 expected rejections fire on the intended constraint or trigger (checked by error number and name); `test_concurrency_db.py` — two threads racing on the same vehicle's entry and on the same EXIT code, exactly one wins in 20/20 rounds each. Procedures: `sql/procedures.sql` (section "Procedures" below); `test_procedures.py` (61 checks) and `test_concurrency_procs.py` (19 race scenarios) pass, see `docs/test_plan.md`.
 Diagrams: `docs/erd/campusflow_physical_erd.png` (physical ERD), `docs/erd/campusflow.dbml` (DBML source, for dbdiagram.io). 17 entities, 37 relationships. Policy choice: `policy_select.sql` (reference query, tested).
 
 ## Schema (generated; _pk_ = primary key, types without UNSIGNED, no NULL mark = NOT NULL)
@@ -135,9 +135,9 @@ Every gate operation and every write with a business rule goes through one of th
 | `sp_exit` | gate | same as sp_entry | Exit by owner card, EXIT code, or the session's guest pass |
 | `sp_guard_override_entry` | GUARD | request_id, lane_id, plate_hmac, guard_user_id, override_reason → same | Entry without a credential; owner status, permit, blacklist, open session and policy still checked; MANUAL_OVERRIDE |
 | `sp_guard_override_exit` | GUARD | same | Exit whatever the credentials; no open session → only logged; MANUAL_OVERRIDE |
-| `sp_create_access_code` | OWNER | user_id, vehicle_id, code_type, code_hmac → code_id, expires_at | ENTRY (off campus) or EXIT (on campus) code, 1 hour, needs a valid permit; revokes the previous valid code |
+| `sp_create_access_code` | OWNER | user_id, vehicle_id, code_type, code_hmac → code_id, expires_at | ENTRY (off campus) or EXIT (on campus) code, 1 hour, needs a valid permit, and for EXIT the permit used at entry still ACTIVE; revokes the previous valid code |
 | `sp_revoke_access_code` | OWNER | user_id, code_id → revoked | Owner cancels a code; FALSE if it was no longer valid |
-| `sp_issue_guest_pass` | GUARD | guard_user_id, plate_hmac, plate_enc, plate_masked, vehicle_type_id, person_type_id, visitor_name, visitor_phone_enc, valid_until → guest_pass_id, vehicle_id | Creates the ownerless vehicle row for a new plate; refused for owned / banned / on-campus vehicles; revokes unused older passes |
+| `sp_issue_guest_pass` | GUARD | guard_user_id, plate_hmac, plate_enc, plate_masked, vehicle_type_id, person_type_id, visitor_name, visitor_phone_enc, valid_until → guest_pass_id, vehicle_id | Creates the ownerless vehicle row for a new plate; refused for owned / banned / on-campus vehicles; revokes unused older passes; two guards with the same new plate → the loser retries on the winner's row |
 | `sp_issue_permit` | ADMIN | user_id, vehicle_id, valid_from, valid_until → permit_id | Issue / renew (vehicle row locked; overlap trigger as backstop); audited |
 | `sp_assign_owner` | ADMIN | user_id, vehicle_id, person_id | Ownerless vehicle → owner; revokes its ACTIVE guest passes; refused on campus; audited |
 | `sp_transfer_vehicle` | ADMIN | user_id, vehicle_id, new_owner_person_id → new_vehicle_id | Sale in one transaction (see rules); audited |
@@ -146,7 +146,7 @@ Internal, not granted to any role: `sp_gate_entry_core`, `sp_gate_exit_core`, `s
 
 Implementation rules:
 - Each call: COMMIT any caller transaction, READ COMMITTED, one transaction. The procedure owns the transaction: the app must not call it with pending writes on the connection, and work that must be atomic goes in one procedure.
-- Time = NOW(3) read once (tests move it with SET TIMESTAMP). MySQL fixes NOW() when the CALL starts, so validity is judged when the request arrived, not when the lock was obtained. An exit that arrived before its entry committed is recorded at entry_time.
+- Time = NOW(3) read once, before waiting for the vehicle lock (tests move it with SET TIMESTAMP), so validity is judged when the request arrived, not when the lock was obtained. Never call NOW() again later in a procedure: its value moves with every statement there (it is fixed only inside a function or trigger). For an exit that arrived before its entry committed, exit_time / used_at / revoked_at are raised to entry_time; gate_events.event_time keeps the request time. An EXIT code's created_at is raised the same way.
 - The access policy is read FOR SHARE: an uncommitted edit is waited for, and the chosen policy cannot be edited until the session is committed and the freeze trigger protects it (test C15).
 - Guard override: the caller (role, @app_user_id, reason) is checked before the request_id lookup, so a replay also needs the right guard.
 - The vehicle row is always locked by PRIMARY KEY (`sp_lock_vehicle_by_plate` looks the plate up without a lock, locks the row, re-checks it is still ACTIVE). Locking through the `active_plate` index deadlocked with `sp_transfer_vehicle` (found by test C11).
@@ -175,7 +175,7 @@ Implementation rules:
 - persons.person_type_id is not VISITOR/DELIVERY; guest_passes.person_type_id is VISITOR or DELIVERY.
 - Guest passes only for vehicles with no owner (checked at issue time; a guest vehicle that later gets an owner keeps its old passes as history).
 - Giving an owner to an ownerless vehicle revokes all its ACTIVE guest passes in the same transaction. Entry with a guest pass also checks vehicles.owner_person_id IS NULL (defence in depth), so an old pass can never bypass the registered-vehicle rules.
-- What is checked on entry and on exit (decision §9.10). Times are compared with NOW(3) on every scan; the scheduled revoke-expired-codes event is cleanup only, procedures never rely on it.
+- What is checked on entry and on exit (decision §9.10). Times are compared with NOW(3) on every scan; the scheduled revoke-expired-codes event is cleanup only: an expired code is rejected with CODE_EXPIRED whether or not the event has revoked it. After the event, more scans of that code no longer count towards CODE_LOCKED (it is not outstanding any more).
 
   | Check | Entry | Exit |
   |---|---|---|
@@ -183,7 +183,7 @@ Implementation rules:
   | Guest pass validity window | checked | not checked (EXPIRED_PASS alert while on campus, exit allowed) |
   | Access code expires_at > NOW(3) | checked | checked (expired EXIT code → owner uses the card or a new code) |
   | Credential REVOKED / SUSPENDED (card, permit, pass, code) | rejected | rejected (guard override can let the vehicle out) |
-  | Owner is an ACTIVE person | checked (card, code, override) | card only (CARD_INVALID); a code or an override still works |
+  | Owner is an ACTIVE person | checked (card, code, override) | card only (CARD_INVALID); a code issued earlier or an override still works (an inactive owner cannot create a new code) |
   | Access policy | checked | not checked |
   | Gate and lane ACTIVE | checked | checked |
   | Blacklist | checked, by plate across all vehicle rows (see below) | not checked |

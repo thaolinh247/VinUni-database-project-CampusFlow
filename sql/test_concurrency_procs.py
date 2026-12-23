@@ -1,4 +1,4 @@
-"""Procedure-level concurrency tests for CampusFlow (docs/test_plan.md C1-C11, C13-C15, R27).
+"""Procedure-level concurrency tests for CampusFlow (docs/test_plan.md C1-C11, C13-C17, R27).
 
 Threads with their own connections are released at the same instant (threading.Barrier)
 and call the real procedures, like gates and browser tabs would. Each scenario runs
@@ -356,6 +356,47 @@ def _(c):
         if limits != [(want, want)]: return f'{res}: session / policy limits {limits}'
     finally:
         ex(c, "UPDATE access_policies SET status = 'INACTIVE' WHERE policy_id = %s", (pid,))
+
+
+
+@scenario('C16 two guards issue a pass for the same new plate at the same instant')
+def _(c):
+    g1, g2, plate = guard(c), guard(c), H(uid('plate'))
+    res = race(lambda k: guest_pass(k, g1, plate), lambda k: guest_pass(k, g2, plate))
+    if errors(res) or any(x[0] == 'refused' for x in res): return f'{res}'
+    if q1(c, "SELECT COUNT(*) FROM vehicles WHERE plate_hmac = %s", (plate,)) != 1: return 'vehicles != 1'
+    usable = q1(c, "SELECT COUNT(*) FROM guest_passes WHERE vehicle_id = %s AND status = 'ACTIVE'", (res[0][1],))
+    if usable != 1: return f'ACTIVE passes {usable}'
+
+
+@scenario('C17 an exit waits for the vehicle lock while the entry commits (real clock)', rounds=5)
+def _(c):
+    r, rid_in, rid_out = registered(c), uid('req'), uid('req')
+    locked = threading.Event()
+
+    def slow_entry(k):               # the writes of an entry, committed late, on a connection we control
+        cur = k.cursor()
+        cur.execute("SET TIMESTAMP = DEFAULT")
+        cur.execute("SELECT 1 FROM vehicles WHERE vehicle_id = %s FOR UPDATE", (r.vehicle,)); cur.fetchall()
+        locked.set(); time.sleep(0.3)                        # the exit starts and waits meanwhile
+        cur.execute("INSERT INTO parking_sessions (vehicle_id, permit_id, entry_card_id, entry_lane_id, "
+                    "applied_person_type_id, entry_time) VALUES (%s,%s,%s,%s,%s,NOW(3))",
+                    (r.vehicle, r.permit, r.card_id, MAIN_IN, STUDENT))
+        cur.execute("INSERT INTO gate_events (request_id, lane_id, vehicle_id, session_id, card_id, direction, "
+                    "result, event_time) VALUES (%s,%s,%s,%s,%s,'IN','ACCEPTED',NOW(3))",
+                    (rid_in, MAIN_IN, r.vehicle, cur.lastrowid, r.card_id))
+        k.commit(); cur.close()
+
+    def waiting_exit(k):
+        cur = k.cursor(); cur.execute("SET TIMESTAMP = DEFAULT"); cur.close()
+        locked.wait(5)
+        return exit_(k, MAIN_OUT, r.plate, card=r.card, rid=rid_out)
+    res = race(slow_entry, waiting_exit)
+    if errors(res): return f'errors {errors(res)}'
+    if res[1][0] != 'ACCEPTED': return f'exit not accepted: {res}'
+    row = q(c, "SELECT s.exit_time = s.entry_time, e.event_time < s.entry_time FROM gate_events e "
+               "JOIN parking_sessions s ON s.session_id = e.session_id WHERE e.request_id = %s", (rid_out,))
+    if row != [(1, 1)]: return f'exit at entry time, request logged earlier: {row}'
 
 
 print(f'{len(failures)} failed')

@@ -13,7 +13,7 @@ a real gate would call (README: hardware is simulated, not integrated).
    The gate account is cf_guard when CF_DB_PASSWORD_GUARD is set, otherwise the setup account.
    Connection settings: app/config.py (env or .env; socket auto-detected on Linux / macOS).
    Mixed in on purpose: unknown plates, unknown cards, wrong-direction lanes, identical retries
-   (must replay the first answer), a request id reused for another request (must be
+   (must replay the first result, reject reason and session id), a request id reused for another request (must be
    REQUEST_CONFLICT), and the races that random picks create (two gates, one vehicle).
 3. Check: throughput, latency, result / reject-reason counts; then the state invariants in
    proc_testlib.INVARIANTS (no access codes are used here, so the code ones hold trivially) and "one gate_events row per request id". Exit code 1 if any fails.
@@ -156,7 +156,7 @@ def worker(n, args, keys, w, pool, stats, rng, deadline_count):
             out, _ = db.call_proc(c, proc, (rid, lane, plate_hmac, card, None, None, None, None))
             c.commit()
         stats.add(rid, f'{out[5]} {out[6] or ""}'.strip(), time.perf_counter() - t)
-        return out[5], rid
+        return (out[5], out[6], out[7]), rid          # result, reject reason, session id
 
     def issue_pass(g):
         with db.request_connection(pool, w.guard_user) as c:
@@ -193,14 +193,15 @@ def worker(n, args, keys, w, pool, stats, rng, deadline_count):
                     # Anything else (deadlock, connection, crypto, SQL ...) is an unexpected error.
                     if e.sqlstate != '45000' or 'already on campus' not in (e.msg or ''):
                         raise
-                    stats.refused_passes += 1
+                    with stats.lock:
+                        stats.refused_passes += 1
                     continue
             wrong = rng.random() < 0.02
             proc = 'sp_exit' if inside else 'sp_entry'
             lanes = (w.lanes_in if wrong else w.lanes_out) if inside else (w.lanes_out if wrong else w.lanes_in)
             lane = rng.choice(lanes)
             res, rid = gate(proc, lane, v['plate_hmac'], card)
-            if res == 'ACCEPTED':
+            if res[0] == 'ACCEPTED':
                 with w.lock:
                     w.state[v['plate']] = 'OUT' if inside else 'IN'
                 if guest and inside:
@@ -212,8 +213,8 @@ def worker(n, args, keys, w, pool, stats, rng, deadline_count):
             if rng.random() < 0.01:                            # a buggy gate reuses an id for another request
                 other = rng.choice(w.registered)
                 clash, _ = gate('sp_entry', rng.choice(w.lanes_in), other['plate_hmac'], other['card_hmac'], rid=rid)
-                if other is not v and clash != 'REJECTED':
-                    stats.errors['reused request id was not refused'] += 1
+                if other is not v and clash != ('REJECTED', 'REQUEST_CONFLICT', None):
+                    stats.errors['reused request id was not answered with REQUEST_CONFLICT'] += 1
         except Exception as e:
             stats.errors[type(e).__name__ + ': ' + str(getattr(e, 'msg', e))[:80]] += 1
 
@@ -292,8 +293,12 @@ def main():
           f'= {len(lat) / elapsed:.0f}/s; latency p50 {pct(.5):.1f} ms, p95 {pct(.95):.1f} ms, p99 {pct(.99):.1f} ms')
     for outcome, n in stats.results.most_common():
         print(f'  {n:7d}  {outcome}')
-    print(f'{len(stats.request_ids)} distinct request ids; '
-          f'{stats.refused_passes} guest passes refused (guest already on campus)')
+    conflicts = stats.results['REJECTED REQUEST_CONFLICT']
+    print(f'{args.requests} iterations = {len(stats.request_ids)} distinct request ids '
+          f'+ {stats.refused_passes} guest passes refused before any gate call (guest already on campus)'
+          f' + {sum(stats.errors.values())} errors')
+    print(f'{len(lat) - len(stats.request_ids)} calls reused an id: '
+          f'{len(lat) - len(stats.request_ids) - conflicts} identical retries, {conflicts} conflicts')
     for err, n in stats.errors.most_common():
         print(f'  error x{n}: {err}')
     problems = check_database(stats)

@@ -166,7 +166,7 @@ Relationships (summary):
     ├── run_tests.py           # runs test_constraints.sql and reports PASS / FAIL
     ├── test_concurrency_db.py # DB-level race tests (same vehicle, same EXIT code)
     ├── test_procedures.py     # procedure tests (test plan P, R, Q, T)
-    ├── test_concurrency_procs.py # procedure race tests (test plan C1-C11, C13-C15, R27)
+    ├── test_concurrency_procs.py # procedure race tests (test plan C1-C11, C13-C17, R27)
     ├── test_audit.py          # triggers: append-only, audit actor and content, locked columns
     ├── test_admin_procs.py    # register vehicle, permit status, lift ban, resolve alert
     ├── test_actor_match.py    # every procedure with a user refuses a caller other than @app_user_id

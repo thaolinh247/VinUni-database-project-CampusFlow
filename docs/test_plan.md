@@ -54,6 +54,9 @@ Every test also checks the log: exactly one `gate_events` row per request_id, wi
 | R25 | Banned vehicle already on campus goes to an OUT lane | Exit accepted (blacklist blocks entry only) |
 | R26 | Owner revokes a code while the vehicle is on campus | Code revoked; session stays open until a real exit |
 | R27 | Two admins issue overlapping permits for one vehicle at the same instant | Exactly one succeeds (vehicle row lock; trigger as backstop) |
+| R31 | Permit used at entry revoked while on campus, replacement permit issued, owner creates an EXIT code | Refused, no code issued; card exit rejected PERMIT_INVALID; guard override lets the vehicle out (Dec 23) |
+| R32 | Expired EXIT code already revoked by the cleanup event | Rejected CODE_EXPIRED, not CODE_REVOKED (Dec 23) |
+| X4 | EXIT code requested before the entry committed | created_at = entry_time; the code works (Dec 23) |
 | Q1 | Guest vehicle with 2 old guest-pass sessions is registered to B; B opens owner history | B sees only sessions with B's vehicle permit (none of the guest sessions) |
 | Q2 | Per-type statistics after Q1 | The 2 old sessions still count as VISITOR/DELIVERY, not as B's type |
 
@@ -75,6 +78,8 @@ Every test also checks the log: exactly one `gate_events` row per request_id, wi
 | C13 | Two different requests with the same request_id at the same instant | One is processed, the other gets REQUEST_CONFLICT; one gate_events row, one session (Dec 22) |
 | C14 | sp_transfer_vehicle and sp_register_vehicle for the same plate at the same instant | Sale succeeds, registration refused (plate already ACTIVE); no deadlock; one ACTIVE row, owned by the buyer (Dec 22) |
 | C15 | Admin edits an unused policy while the first session is opened with it | Entry accepted; session and policy have the same limit; the edit wins (60) or is refused (30) (Dec 23) |
+| C16 | Two guards issue a guest pass for the same new plate at the same instant | Both succeed; one vehicle row; exactly one ACTIVE pass (Dec 23) |
+| C17 | sp_exit waits for the vehicle lock while the entry commits, real clock (5 rounds) | Exit accepted; exit_time = entry_time; event_time = time of the request (Dec 23) |
 | C12 | Overstay / expired-pass scheduled event runs while the vehicle exits | No OVERSTAY / EXPIRED_PASS alert for a session already closed; no deadlock (event locks vehicle → session like the procedures) |
 
 Lock order for every writer, procedures and scheduled events alike: vehicle row first, then session, then code / permit / pass. C1–C12 run through the gate simulator (many threads, many rounds) and check the invariants after each round.
