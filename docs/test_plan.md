@@ -77,7 +77,7 @@ Every test also checks the log: exactly one `gate_events` row per request_id, wi
 | C13 | Two different requests with the same request_id at the same instant | One is processed, the other gets REQUEST_CONFLICT; one gate_events row, one session (Dec 22) |
 | C14 | sp_transfer_vehicle and sp_register_vehicle for the same plate at the same instant | Sale succeeds, registration refused (plate already ACTIVE); no deadlock; one ACTIVE row, owned by the buyer (Dec 22) |
 | C15 | Admin edits an unused policy while the first session is opened with it | Entry accepted; session and policy have the same limit; the edit wins (60) or is refused (30) (Dec 23) |
-| C16 | Two guards issue a guest pass for the same new plate at the same instant | Both succeed; one vehicle row; exactly one ACTIVE pass (Dec 23) |
+| C16 | Two guards issue a guest pass for the same new plate at the same instant | Both succeed; one vehicle row; exactly one ACTIVE pass, the other REVOKED: the latest issue wins, by design (Dec 23) |
 | C17 | sp_exit waits for the vehicle lock while the entry commits, real clock (5 rounds) | Exit accepted; exit_time = entry_time; event_time = time of the request (Dec 23) |
 | C12 | Overstay / expired-pass scheduled event runs while the vehicle exits | No OVERSTAY / EXPIRED_PASS alert for a session already closed; no deadlock (event locks vehicle → session like the procedures) |
 
