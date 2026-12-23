@@ -401,11 +401,17 @@ def _(c):
     if n.get('EXPIRED_PASS') != 1 or n.get('OVERSTAY', 0) > 1: return f'alerts {n}'
 
 
-@scenario('C12b the job waits for a vehicle that is leaving: no alert for the closed session', rounds=5)
+@scenario('C12b the job waits for a vehicle that is leaving: no alert for it, the others still get theirs', rounds=5)
 def _(c):
-    g, plate = guard(c), H(uid('plate'))
-    _, vehicle = guest_pass(c, g, plate, ptype=DELIVERY)
-    sid = entry(c, MAIN_IN, plate)[2]
+    g = guard(c)
+    # three overstaying deliveries; the middle one leaves, so whichever way the job reads its
+    # list, one vehicle comes after it and must not be left for the next run
+    cars = []
+    for _i in range(3):
+        plate = H(uid('plate'))
+        vehicle = guest_pass(c, g, plate, ptype=DELIVERY)[1]
+        cars.append((vehicle, entry(c, MAIN_IN, plate)[2]))
+    vehicle, sid = cars[1]
     locked = threading.Event()
 
     def slow_exit(k):                # the writes of an exit, committed late, on a connection we control
@@ -430,6 +436,9 @@ def _(c):
     if res[1] < 0.2: return f'the job did not wait: {res[1]:.3f} s'
     n = q1(c, "SELECT COUNT(*) FROM alerts WHERE session_id = %s", (sid,))
     if n: return f'{n} alerts for a session already closed'
+    for _v, other in (cars[0], cars[2]):
+        n = q1(c, "SELECT COUNT(*) FROM alerts WHERE session_id = %s AND alert_type = 'OVERSTAY'", (other,))
+        if n != 1: return f'{n} OVERSTAY alerts for a vehicle still on campus, want 1'
 
 
 print(f'{len(failures)} failed')

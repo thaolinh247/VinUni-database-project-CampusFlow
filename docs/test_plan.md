@@ -80,7 +80,7 @@ Every test also checks the log: exactly one `gate_events` row per request_id, wi
 | C16 | Two guards issue a guest pass for the same new plate at the same instant | Both succeed; one vehicle row; exactly one ACTIVE pass, the other REVOKED: the latest issue wins, by design (Dec 23) |
 | C17 | sp_exit waits for the vehicle lock while the entry commits, real clock (5 rounds) | Exit accepted; exit_time = entry_time; event_time = time of the request (Dec 23) |
 | C12 | Overstay / expired-pass scheduled event runs while the vehicle exits | No OVERSTAY / EXPIRED_PASS alert for a session already closed; no deadlock (event locks vehicle → session like the procedures) |
-| C12b | The job has found an open session and waits for the vehicle lock while the exit commits | No alert for the closed session |
+| C12b | The job has found an open session and waits for the vehicle lock while the exit commits | No alert for the closed session; the other overstaying vehicles get theirs in the same run |
 
 Lock order for every writer, procedures and scheduled events alike: vehicle row first, then session, then code / permit / pass. C1–C12 run through the gate simulator (many threads, many rounds) and check the invariants after each round.
 

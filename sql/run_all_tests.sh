@@ -101,3 +101,6 @@ echo "== 12/12 gate simulator smoke run (../sim/gate_simulator.py)"
 fresh
 python3 ../sim/gate_simulator.py --vehicles 60 --guests 15 --requests 1500 --threads 8 \
   --seed 7 --ephemeral-keys | grep -E "gate calls|PASS|FAIL"
+
+echo "All suites passed. The database was rebuilt: before a demo, load sql/events.sql (alerts every"
+echo "minute) and run sql/seed_demo.py again."

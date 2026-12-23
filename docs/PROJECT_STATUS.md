@@ -149,6 +149,8 @@ python3 sql/create_accounts.py
 mysql -u root -p campusflow < sql/events.sql    # the every-minute schedule; not needed for the tests
 
 bash sql/run_all_tests.sh             # dev server only: rebuilds campusflow, replaces cf_* accounts, restores them from .env
+mysql -u root -p campusflow < sql/events.sql    # again: the tests rebuild the database without events
+python3 sql/seed_demo.py              # optional demo data, also lost in the rebuild
 python3 sim/gate_simulator.py --vehicles 200 --guests 40 --requests 10000 --threads 8
 ```
 

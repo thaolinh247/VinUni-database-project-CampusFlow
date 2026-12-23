@@ -206,11 +206,16 @@ python3 sql/create_accounts.py   # cf_guard, cf_owner, cf_admin, cf_analyst, cf_
 mysql -u root -p campusflow < sql/events.sql   # runs the jobs every minute; leave it out before running a suite by hand
 
 # Optional: demo data (5 web accounts, vehicles, cards, permits, guest passes; CF_DEMO_PASSWORD in .env).
-# Run it again after step 2, which rebuilds the database.
 python3 sql/seed_demo.py
 
 # 2. All tests (drops and rebuilds `campusflow`; replaces the cf_* accounts, then restores them from .env)
 MYSQL="mysql -u root -p" bash sql/run_all_tests.sh
+#    The rebuilt database has no events and no demo data. Load both again before a demo,
+#    or no OVERSTAY / EXPIRED_PASS alert will appear by itself:
+mysql -u root -p campusflow < sql/events.sql
+python3 sql/seed_demo.py
+#    Check: this must list ev_session_alerts and ev_revoke_expired_codes.
+mysql -u root -p -e "SHOW EVENTS FROM campusflow"
 
 # 3. Gate simulator (keys from .env; --ephemeral-keys for throwaway keys)
 python3 sim/gate_simulator.py --vehicles 200 --guests 40 --requests 10000 --threads 8
