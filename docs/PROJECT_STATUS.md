@@ -165,7 +165,7 @@ The MySQL server must run in campus time: `time_zone = '+07:00'`.
   columns are a proposal to confirm. Group person-type statistics by the type at entry.
   Bulk-loading persons / cards as root adds one audit row each (system actor).
 - **After a schema change:** regenerate `campusflow.dbml`, and rerun the scripts in
-  `docs/erd/figures/` (`erd_physical.py` draws `docs/erd/campusflow_physical_erd.png`; it needs Graphviz).
+  `docs/erd/figures/` (`erd_physical.py` draws `docs/erd/campusflow_physical_erd.png`).
 
 ## 6. Open items
 
