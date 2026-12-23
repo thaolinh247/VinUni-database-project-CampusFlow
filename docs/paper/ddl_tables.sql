@@ -90,7 +90,6 @@ CREATE TABLE access_codes (
   code_hmac           BINARY(32)       NOT NULL,
   created_at          DATETIME(3)      NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   expires_at          DATETIME(3)      NOT NULL,
-  failed_attempts     TINYINT UNSIGNED NOT NULL DEFAULT 0,
   used_at             DATETIME(3)      NULL,
   revoked_at          DATETIME(3)      NULL,
   valid_flag          TINYINT GENERATED ALWAYS AS
@@ -102,7 +101,6 @@ CREATE TABLE access_codes (
   CONSTRAINT fk_access_codes_vehicle FOREIGN KEY (vehicle_id)
     REFERENCES vehicles (vehicle_id),
   CONSTRAINT ck_access_codes_expiry   CHECK (expires_at > created_at),
-  CONSTRAINT ck_access_codes_attempts CHECK (failed_attempts BETWEEN 0 AND 5),
   CONSTRAINT ck_access_codes_used_xor_revoked CHECK (used_at IS NULL OR revoked_at IS NULL)
 ) ENGINE=InnoDB;
 
@@ -248,7 +246,6 @@ CREATE TABLE gate_events (
   session_id      BIGINT UNSIGNED   NULL,
   card_id         INT UNSIGNED      NULL,
   code_id         INT UNSIGNED      NULL,
-  presented_code_id INT UNSIGNED    NULL,
   guest_pass_id   INT UNSIGNED      NULL,
   guard_user_id   INT UNSIGNED      NULL,
   direction       ENUM('IN','OUT')  NOT NULL,
@@ -272,10 +269,6 @@ CREATE TABLE gate_events (
     REFERENCES cards (card_id),
   CONSTRAINT fk_events_code FOREIGN KEY (code_id, vehicle_id)
     REFERENCES access_codes (code_id, vehicle_id),
-  CONSTRAINT fk_events_presented_code FOREIGN KEY (presented_code_id)
-    REFERENCES access_codes (code_id),
-  CONSTRAINT ck_events_code_presented CHECK (code_id IS NULL
-    OR (presented_code_id IS NOT NULL AND code_id = presented_code_id)),
   CONSTRAINT fk_events_guest_pass FOREIGN KEY (guest_pass_id, vehicle_id)
     REFERENCES guest_passes (guest_pass_id, vehicle_id),
   CONSTRAINT ck_events_vehicle_known CHECK (vehicle_id IS NOT NULL
@@ -291,12 +284,12 @@ CREATE TABLE alerts (
   session_id        BIGINT UNSIGNED NULL,
   event_id          BIGINT UNSIGNED NULL,
   alert_type        ENUM('DUPLICATE_ENTRY','EXIT_WITHOUT_SESSION','OVERSTAY','EXPIRED_PASS',
-                         'CODE_LOCKED','BLACKLIST_HIT','MANUAL_OVERRIDE') NOT NULL,
+                         'BLACKLIST_HIT','MANUAL_OVERRIDE') NOT NULL,
   created_at        DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   resolved_at       DATETIME(3)     NULL,
   resolved_by       INT UNSIGNED    NULL,
   dedupe_session_id BIGINT UNSIGNED GENERATED ALWAYS AS
-                      (IF(alert_type IN ('MANUAL_OVERRIDE', 'CODE_LOCKED'), NULL, session_id)) STORED,
+                      (IF(alert_type = 'MANUAL_OVERRIDE', NULL, session_id)) STORED,
   PRIMARY KEY (alert_id),
   UNIQUE KEY uq_alerts_once_per_session (dedupe_session_id, alert_type),
   CONSTRAINT fk_alerts_session FOREIGN KEY (session_id)

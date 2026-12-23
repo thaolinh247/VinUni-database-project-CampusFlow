@@ -32,8 +32,8 @@ NOTES = {
     'permits': 'Holder = the vehicle owner (no person column). Only for vehicles with an owner. Non-revoked permits of one vehicle never overlap (triggers).',
     'access_codes': 'valid_flag = 1 while unused and unrevoked. UNIQUE(vehicle_id, valid_flag) => at most one valid code per vehicle. Issuer = the vehicle owner (no issuer column); only for vehicles with an owner (trigger).',
     'parking_sessions': 'One visit. open_flag = 1 while open => one open session per vehicle. Exactly one of permit / guest pass. applied_person_type_id and applied_max_dwell_minutes = values captured at entry.',
-    'gate_events': 'Every gate request, accepted or rejected. Append-only. presented_code_id = code scanned; code_id = same code only if it belongs to the vehicle. guard_user_id = guard who made an override.',
-    'alerts': 'One alert per session per type, except MANUAL_OVERRIDE and CODE_LOCKED (dedupe_session_id).',
+    'gate_events': 'Every gate request, accepted or rejected. Append-only. code_id = code scanned, only if it belongs to the vehicle. guard_user_id = guard who made an override.',
+    'alerts': 'One alert per session per type, except MANUAL_OVERRIDE (dedupe_session_id).',
     'guest_passes': 'Only for vehicles without an owner; recognised by plate. Single-use (UNIQUE on parking_sessions.guest_pass_id).',
     'access_policies': 'NULL person/vehicle type or gate = any. Both times NULL = all day; time_from > time_to crosses midnight. Only ACTIVE policies apply; a policy used by sessions cannot be edited (trigger).',
 }

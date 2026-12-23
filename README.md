@@ -44,7 +44,7 @@ The campus already uses license plate recognition (LPR) cameras. This project do
 - FR7. Let vehicle owners generate two kinds of single-use access code, shown as a QR code:
   - an **ENTRY code**, for a vehicle not on campus;
   - an **EXIT code**, for a vehicle that already has an open session.
-- FR8. Keep at most one valid access code per vehicle: generating a new code revokes the previous one, and the owner can cancel a code at any time. Codes expire 1 hour after creation and are revoked after 5 failed scans for the same vehicle (`CODE_LOCKED` alert).
+- FR8. Keep at most one valid access code per vehicle: generating a new code revokes the previous one, and the owner can cancel a code at any time. Codes expire 1 hour after creation and are single-use.
 - FR9. Let guards issue single-use guest passes (one entry and its exit) to visitors, delivery drivers and unregistered vehicles, each with an expiry time.
 
 **Entity management (web)**
@@ -107,14 +107,14 @@ Physical ERD: [`docs/erd/campusflow_physical_erd.png`](docs/erd/campusflow_physi
 | | `blacklist` | Vehicles banned from entering, by plate, for a period |
 | Gate activity | `parking_sessions` | One visit: entry/exit lane and time, authorization (permit XOR guest pass), credentials used, policy applied |
 | | `gate_events` | Append-only log of every gate request, accepted or rejected, including guard overrides |
-| Monitoring | `alerts` | DUPLICATE_ENTRY, EXIT_WITHOUT_SESSION, OVERSTAY, EXPIRED_PASS, CODE_LOCKED, BLACKLIST_HIT, MANUAL_OVERRIDE |
+| Monitoring | `alerts` | DUPLICATE_ENTRY, EXIT_WITHOUT_SESSION, OVERSTAY, EXPIRED_PASS, BLACKLIST_HIT, MANUAL_OVERRIDE |
 | | `audit_logs` | Administrative data changes |
 
 Main design decisions:
 
 - **Cards and access codes are separate tables.** A card belongs to a person and is long-lived; an access code belongs to a vehicle and is used once.
 - **Gates and lanes are separate.** Procedures receive a `lane_id`; the gate is derived through the lane. A cross-gate exit is an exit whose lane belongs to a different gate than the entry lane.
-- **Generated columns + `UNIQUE`** enforce "at most one" rules: `parking_sessions.open_flag` (one open session per vehicle), `access_codes.valid_flag` (one valid code per vehicle), `vehicles.active_plate` (one active row per plate), `gate_events.accepted_session_id` (one accepted IN and OUT event per session) and `alerts.dedupe_session_id` (one alert per session per type, except MANUAL_OVERRIDE and CODE_LOCKED).
+- **Generated columns + `UNIQUE`** enforce "at most one" rules: `parking_sessions.open_flag` (one open session per vehicle), `access_codes.valid_flag` (one valid code per vehicle), `vehicles.active_plate` (one active row per plate), `gate_events.accepted_session_id` (one accepted IN and OUT event per session) and `alerts.dedupe_session_id` (one alert per session per type, except MANUAL_OVERRIDE).
 - **Snapshots at entry.** `parking_sessions.applied_person_type_id` and `applied_max_dwell_minutes` keep the values used at entry, so later changes to a person's type or a policy do not change old statistics or overstay checks.
 - **Access policies** are checked on entry only: the highest priority wins, then DENY over ALLOW, then the most specific policy; no match means ALLOW ([`sql/policy_select.sql`](sql/policy_select.sql)). Policies already used by a session are frozen and replaced by a new version.
 - **An inactive owner's vehicle cannot enter** by card, code or guard override (`OWNER_INACTIVE`); if it is already on campus it can still leave.
@@ -166,7 +166,7 @@ Relationships (summary):
     ├── run_tests.py           # runs test_constraints.sql and reports PASS / FAIL
     ├── test_concurrency_db.py # DB-level race tests (same vehicle, same EXIT code)
     ├── test_procedures.py     # procedure tests (test plan P, R, Q, T)
-    ├── test_concurrency_procs.py # procedure race tests (test plan C1-C11, C13-C17, R27)
+    ├── test_concurrency_procs.py # procedure race tests (test plan C1-C9, C11, C13-C17, R27)
     ├── test_audit.py          # triggers: append-only, audit actor and content, locked columns
     ├── test_admin_procs.py    # register vehicle, permit status, lift ban, resolve alert
     ├── test_actor_match.py    # every procedure with a user refuses a caller other than @app_user_id

@@ -48,7 +48,6 @@ INSERT INTO access_codes (vehicle_id, code_type, code_hmac, created_at, expires_
   VALUES (1, 'ENTRY', UNHEX(SHA2('code-1',256)), '2026-12-19 08:00', '2026-12-19 09:00');
 INSERT INTO access_codes (vehicle_id, code_type, code_hmac, created_at, expires_at)
   VALUES (1, 'EXIT',  UNHEX(SHA2('code-2',256)), '2026-12-19 08:10', '2026-12-19 09:10');  -- EXPECT FAIL 1062 uq_access_codes_one_valid: 2nd valid code
-UPDATE access_codes SET failed_attempts = 6 WHERE code_id = 1;                                 -- EXPECT FAIL 3819 ck_access_codes_attempts: > 5 attempts
 
 -- ---------- sessions ----------
 -- Lan enters with code 1 at Main gate IN-1 (lane 1)
@@ -90,9 +89,7 @@ UPDATE parking_sessions SET exit_time = '2026-12-19 10:00' WHERE session_id = 1;
 
 -- ---------- gate events and alerts ----------
 INSERT INTO gate_events (request_id, lane_id, vehicle_id, session_id, code_id, direction, result, event_time)
-  VALUES ('req-0', 1, 1, 1, 1, 'IN', 'ACCEPTED', '2026-12-19 08:05');                         -- EXPECT FAIL 3819 ck_events_code_presented: code_id without presented_code_id
-INSERT INTO gate_events (request_id, lane_id, vehicle_id, session_id, code_id, presented_code_id, direction, result, event_time)
-  VALUES ('req-1', 1, 1, 1, 1, 1, 'IN', 'ACCEPTED', '2026-12-19 08:05');
+  VALUES ('req-1', 1, 1, 1, 1, 'IN', 'ACCEPTED', '2026-12-19 08:05');
 SET @ev_lan_entry = LAST_INSERT_ID();
 INSERT INTO gate_events (request_id, lane_id, vehicle_id, direction, result, event_time)
   VALUES ('req-1', 1, 1, 'IN', 'ACCEPTED', '2026-12-19 08:05');                               -- EXPECT FAIL 1062 uq_gate_events_request: duplicate request_id
@@ -113,14 +110,12 @@ UPDATE alerts SET resolved_at = NOW(3) WHERE alert_id = 1;                      
 -- event consistency (vehicle 1 = Lan, vehicle 2 = guest)
 INSERT INTO gate_events (request_id, lane_id, vehicle_id, session_id, direction, result, reject_reason, event_time)
   VALUES ('req-5', 2, 2, 1, 'OUT', 'REJECTED', 'TEST', '2026-12-19 12:00');                    -- EXPECT FAIL 1452 fk_events_session: session of another vehicle
-INSERT INTO gate_events (request_id, lane_id, vehicle_id, code_id, presented_code_id, direction, result, reject_reason, event_time)
-  VALUES ('req-6', 1, 2, 1, 1, 'IN', 'REJECTED', 'TEST', '2026-12-19 12:00');                     -- EXPECT FAIL 1452 fk_events_code: code of another vehicle
+INSERT INTO gate_events (request_id, lane_id, vehicle_id, code_id, direction, result, reject_reason, event_time)
+  VALUES ('req-6', 1, 2, 1, 'IN', 'REJECTED', 'TEST', '2026-12-19 12:00');                     -- EXPECT FAIL 1452 fk_events_code: code of another vehicle
 INSERT INTO gate_events (request_id, lane_id, session_id, direction, result, reject_reason, event_time)
   VALUES ('req-7', 2, 1, 'OUT', 'REJECTED', 'TEST', '2026-12-19 12:00');                       -- EXPECT FAIL 3819 ck_events_vehicle_known: session without vehicle
-INSERT INTO gate_events (request_id, lane_id, vehicle_id, presented_code_id, direction, result, reject_reason, event_time)
-  VALUES ('req-8', 1, 2, 1, 'IN', 'REJECTED', 'CODE_MISMATCH', '2026-12-19 12:00');            -- mismatch: presented code kept, code_id NULL
-INSERT INTO gate_events (request_id, lane_id, vehicle_id, code_id, presented_code_id, direction, result, reject_reason, event_time)
-  VALUES ('req-9', 1, 1, 1, 2, 'IN', 'REJECTED', 'TEST', '2026-12-19 12:00');                  -- EXPECT FAIL 3819 ck_events_code_presented: code_id differs from presented code
+INSERT INTO gate_events (request_id, lane_id, vehicle_id, direction, result, reject_reason, event_time)
+  VALUES ('req-8', 1, 2, 'IN', 'REJECTED', 'CODE_MISMATCH', '2026-12-19 12:00');            -- mismatch: logged with the plate's vehicle, code_id NULL
 INSERT INTO alerts (session_id, event_id, alert_type) VALUES (@guest_session, @ev_lan_entry, 'DUPLICATE_ENTRY'); -- EXPECT FAIL 1452 fk_alerts_event_session: event of another session
 INSERT INTO alerts (session_id, event_id, alert_type) VALUES (1, @ev_lan_entry, 'DUPLICATE_ENTRY');
 

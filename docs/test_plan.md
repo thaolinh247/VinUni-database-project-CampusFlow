@@ -2,9 +2,9 @@
 
 Owner: Security & Testing (Hoang Ngoc), with Database (Quyen) writing each procedure.
 Rule from CONTEXT.md §10: write these tests together with each procedure, not after.
-Schema-level tests already pass: `test_constraints.sql` (40 rejections, each checked by error number and constraint / message) and `test_concurrency_db.py` (DB backstop for the two race cases). The tests below go through the procedures, the same way the gate simulator will.
+Schema-level tests already pass: `test_constraints.sql` (37 rejections, each checked by error number and constraint / message) and `test_concurrency_db.py` (DB backstop for the two race cases). The tests below go through the procedures, the same way the gate simulator will.
 
-**Status (Dec 20):** implemented in `sql/test_procedures.py` (P1–P8, R1–R26, Q1–Q2, T4–T6, plus extra checks R9b, R9c, R28–R30, X1: 53 checks) and `sql/test_concurrency_procs.py` (C1–C11, C3b, C6b, R27; 50 rounds each, C1 / C6 / C8 / C10 / C11 also passed at 300 rounds). All pass on MySQL 8.0.46. Still to do with the scheduled events: C12, T1–T3; T7 is covered by `test_constraints.sql`. Run everything with `bash sql/run_all_tests.sh`.
+**Status (Dec 20):** implemented in `sql/test_procedures.py` (P1–P8, R1–R26, Q1–Q2, T4–T6, plus extra checks R28–R30, X1; 58 checks as of Dec 23) and `sql/test_concurrency_procs.py` (C1–C9, C11, C3b, C6b, R27; 50 rounds each, C1 / C6 / C8 / C11 also passed at 300 rounds). All pass on MySQL 8.0.46. Still to do with the scheduled events: C12, T1–T3; T7 is covered by `test_constraints.sql`. Run everything with `bash sql/run_all_tests.sh`.
 
 Every test also checks the log: exactly one `gate_events` row per request_id, with the expected `result` and `reject_reason`; for accepted events, lane and credential equal the session's.
 
@@ -33,8 +33,8 @@ Every test also checks the log: exactly one `gate_events` row per request_id, wi
 | R5 | Guest pass after the vehicle was given an owner | Rejected; pass already REVOKED by the assign-owner procedure |
 | R6 | Guest pass of an owned vehicle (issue attempt) | Issue procedure refuses |
 | R7 | Expired ENTRY code (expires_at in the past, scheduled event not yet run) | Rejected (CODE_EXPIRED) |
-| R8 | Code of vehicle B shown with plate of vehicle A | Rejected CODE_MISMATCH; presented_code_id = B's code, code_id NULL; counts as a failed scan for A |
-| R9 | 5 failed scans for one vehicle (any code rejection: unknown, another vehicle's, wrong type, used, revoked, expired) | Code revoked; CODE_LOCKED alert |
+| R8 | Code of vehicle B shown with plate of vehicle A | Rejected CODE_MISMATCH; logged with A's vehicle, code_id NULL; both codes stay valid |
+| R9 | Unusable codes (unknown, another vehicle's, wrong type, used, revoked), some scanned 6 times | Each rejected with its own reason; the vehicle's valid code is not affected (no lock-out, Dec 23) |
 | R10 | EXIT code made in session S1, vehicle exits by card, re-enters (S2), uses the code | Rejected (code revoked at S1 close) |
 | R11 | Entry at an OUT lane | Rejected WRONG_DIRECTION |
 | R12 | Entry while the vehicle already has an open session | Rejected; DUPLICATE_ENTRY alert linked to the open session |
@@ -73,7 +73,6 @@ Every test also checks the log: exactly one `gate_events` row per request_id, wi
 | C7 | Owner creates a QR code from two browser tabs at the same instant | Exactly one valid code afterwards; the other was revoked or refused |
 | C8 | Owner exits by card while a friend scans the EXIT code at another gate | Exactly one exit accepted; session closed once; EXIT code revoked or used, never both |
 | C9 | Owner revokes a code while it is being scanned | Either the scan wins (code used, revoke finds nothing valid) or the revoke wins (scan rejected); never used_at and revoked_at together |
-| C10 | Two wrong scans at the same instant when failed_attempts = 4 | failed_attempts ends at 5, code revoked once, exactly one CODE_LOCKED alert |
 | C11 | sp_transfer_vehicle and sp_entry for the same vehicle at the same instant | Either entry wins and transfer is refused (open session), or transfer wins and entry finds the new row; never an open session on a RETIRED row |
 | C13 | Two different requests with the same request_id at the same instant | One is processed, the other gets REQUEST_CONFLICT; one gate_events row, one session (Dec 22) |
 | C14 | sp_transfer_vehicle and sp_register_vehicle for the same plate at the same instant | Sale succeeds, registration refused (plate already ACTIVE); no deadlock; one ACTIVE row, owned by the buyer (Dec 22) |
@@ -104,7 +103,7 @@ Owner: Security & Testing (Hoang Ngoc). Every row below is an automated test; th
 
 | Area | What is checked | File |
 |---|---|---|
-| Gate bugs found in review (Dec 22) | second EXIT code locked in one session: scan logged, code locked, a second CODE_LOCKED alert [R9d]; request id reused for a different request [P6b, C13] | `test_procedures.py`, `test_concurrency_procs.py` |
+| Gate bugs found in review (Dec 22) | request id reused for a different request [P6b, C13] | `test_procedures.py`, `test_concurrency_procs.py` |
 | Append-only | UPDATE / DELETE on `gate_events` and `audit_logs` refused, also for root [C1, C2] | `test_audit.py` |
 | Audit actor | root without actor → system actor (user 0) [A1]; active ADMIN → recorded [A2]; guard / owner / inactive admin / admin of an INACTIVE person / system actor as `@app_user_id` → write refused and rolled back [A3-A5]; `cf_admin` login without `@app_user_id` → refused [A7] | `test_audit.py` |
 | Audit content | no `password_hash`, `phone_enc`, `card_uid_hmac` in the JSON, flags instead [B1-B3]; no row for an UPDATE that changes nothing [B4]; DELETE keeps the old row [B5]; refused change leaves no audit row [A6] | `test_audit.py` |

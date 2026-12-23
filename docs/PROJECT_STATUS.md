@@ -20,7 +20,7 @@ Dec 20-22 (branch `feature/security-testing`), what changed, and what is still o
 | Roles and grants | `sql/roles.sql`, `sql/create_accounts.py` | **new**; five least-privilege roles and login accounts |
 | Application layer | `app/config.py`, `app/crypto.py`, `app/db.py` | **new**; connection settings, HMAC / AES-GCM, pooled connections per role |
 | Gate simulator | `sim/gate_simulator.py` | **new**; multi-threaded gate traffic through the real procedures |
-| Tests | `sql/run_all_tests.sh` (12 suites) | 245 automated checks + a simulator run, all passing on MySQL 8.4.2 and 8.0.46 (not yet rerun on 26.10.0 after the second review) |
+| Tests | `sql/run_all_tests.sh` (12 suites) | 238 automated checks + a simulator run, all passing on MySQL 8.4.2 and 8.0.46 (not yet rerun on 26.10.0 after the second review) |
 | Web app (Flask) | — | not started; `app/db.py` and `app/crypto.py` are ready for it |
 | Scheduled events (FR13) | — | not started, no owner yet |
 | Indexes / benchmark | — | not started; the simulator can generate 10k / 100k gate events |
@@ -121,7 +121,13 @@ The database name is fixed: `campusflow`.
 | Two guards with the same new plate: one got a raw `Duplicate entry`, and the simulator run failed now and then | `sp_issue_guest_pass` retries on the winner's row (C16) |
 | The simulator compared only ACCEPTED / REJECTED on a replay | it compares result, reject reason and session id, and prints where every iteration went |
 
-After pulling, reload `procedures.sql` and `views.sql`, then `roles.sql` (no table change).
+**Simplification (Dec 23, schema v3.3)**
+
+- Removed the lock-out after 5 failed code scans (`access_codes.failed_attempts`, `sp_code_failed_scan`, the `CODE_LOCKED` alert and reject reason, test C10). A 128-bit token cannot be guessed, and the lock-out let anyone disable a valid code. The first row of "Bugs fixed" above concerns the removed code.
+- Removed `gate_events.presented_code_id`: a code of another vehicle is still rejected and logged as `CODE_MISMATCH`.
+- `sp_owner_codes` no longer returns `failed_attempts`.
+
+**The tables changed: rebuild the database** (section 4, all SQL files in order); reloading `procedures.sql` alone is not enough.
 
 ## 4. How to run
 
