@@ -55,11 +55,17 @@ def race(work, n=2):
     return results
 
 
-def lost_as_expected(results, reason):
-    """Exactly one winner, and every loser lost for the expected reason. A deadlock (1213), a lock
-    timeout (1205), a lost connection or any other error is a failure."""
+def is_deadlock(result):
+    return result.startswith('1213 ')
+
+
+def lost_as_expected(results, reason, deadlock_ok=False):
+    """Exactly one winner, and every loser lost for the expected reason. A lock timeout (1205), a
+    lost connection or any other error is a failure. A deadlock (1213) is one too, unless
+    deadlock_ok: InnoDB then chose the loser itself and rolled it back."""
     losers = [r for r in results if r != 'ok']
-    return len(losers) == len(results) - 1 and all(reason in r for r in losers)
+    return len(losers) == len(results) - 1 and all(
+        reason in r or (deadlock_ok and is_deadlock(r)) for r in losers)
 
 
 def scalar(sql, args=()):
@@ -70,20 +76,26 @@ def main():
     owner, vehicle, permit = setup()
     failures = 0
 
-    # Test 1: two gates open a session for the same vehicle at the same time
+    # Test 1: two gates open a session for the same vehicle at the same time. Without the vehicle
+    # lock both INSERTs meet on the unique index, so InnoDB may end the race with a deadlock
+    # instead of a duplicate key, depending on timing. Either way exactly one session is opened.
+    # (The procedures lock the vehicle first; there a deadlock is a failure, test C1.)
+    deadlocks = 0
     for rnd in range(20):
         res = race(lambda cur, i: cur.execute(
             "INSERT INTO parking_sessions (vehicle_id, applied_person_type_id, permit_id, entry_lane_id, entry_time) "
             "VALUES (%s,1,%s,%s,NOW(3))", (vehicle, permit, 1 if i == 0 else 3)))
         opened = scalar("SELECT COUNT(*) FROM parking_sessions WHERE vehicle_id=%s AND exit_time IS NULL", (vehicle,))
-        if not lost_as_expected(res, 'uq_sessions_one_open') or opened != 1:
+        deadlocks += any(is_deadlock(r) for r in res)
+        if not lost_as_expected(res, 'uq_sessions_one_open', deadlock_ok=True) or opened != 1:
             failures += 1; print('T1 FAIL', rnd, res, opened)
         # close it for the next round
         c = conn(); cur = c.cursor()
         cur.execute("UPDATE parking_sessions SET exit_time=NOW(3), exit_lane_id=2 "
                     "WHERE vehicle_id=%s AND exit_time IS NULL", (vehicle,))
         c.commit(); c.close()
-    print('T1 same-vehicle double entry, 20 rounds:', 'PASS' if failures == 0 else 'FAIL')
+    print('T1 same-vehicle double entry, 20 rounds:', 'PASS' if failures == 0 else 'FAIL',
+          f'({deadlocks} lost by deadlock, the others by duplicate key)')
 
     # Test 2: two gates accept the same EXIT code for the open session at the same time
     f2 = 0
