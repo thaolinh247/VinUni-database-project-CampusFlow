@@ -2,7 +2,7 @@
 
 Source of truth: `sql/schema.sql`. The "Schema" section below is generated from the live database by `schema_doc.py`, so it matches the SQL exactly; regenerate it after every schema change.
 Tests on MySQL 8.4.2, 8.0.46 and 26.10.0: `test_constraints.sql` (run with `sql/run_tests.py`) — all 37 expected rejections fire on the intended constraint or trigger (checked by error number and name); `test_concurrency_db.py` — two threads racing on the same vehicle's entry and on the same EXIT code, exactly one wins in 20/20 rounds each. Procedures: `sql/procedures.sql` (section "Procedures" below); `test_procedures.py` (58 checks) and `test_concurrency_procs.py` (18 race scenarios) pass, see `docs/test_plan.md`.
-Diagrams: `docs/erd/campusflow_physical_erd.png` (physical ERD), `docs/erd/campusflow.dbml` (DBML source, for dbdiagram.io). 17 entities, 36 relationships. Policy choice: `policy_select.sql` (reference query, tested).
+Diagrams: `docs/erd/campusflow_physical_erd.png` (physical ERD), `docs/erd/campusflow.dbml` (DBML source; the PNG is drawn from it by `docs/erd/figures/erd_physical.py`). 17 entities, 36 relationships. Policy choice: `policy_select.sql` (reference query, tested).
 
 ## Schema (generated; _pk_ = primary key, types without UNSIGNED, no NULL mark = NOT NULL)
 
@@ -105,7 +105,7 @@ Diagrams: `docs/erd/campusflow_physical_erd.png` (physical ERD), `docs/erd/campu
 Analysis details (candidate keys, FDs and normal form of every relation): design document, Section 4.
 
 - Generated columns (`open_flag`, `valid_flag`, `active_plate`, `accepted_session_id`, `dedupe_session_id`) are excluded: the DBMS computes them from the same tuple. Nullable UNIQUE columns are not candidate keys.
-- **Unconditional FDs** (determinant never NULL): 15 relations are in BCNF. `vehicles` (plate_hmac → plate_masked) and `access_codes` (created_at → expires_at, lifetime fixed at 1 hour) are in 2NF but not 3NF.
+- **Unconditional FDs** (determinant never NULL): 15 relations are in BCNF. `vehicles` (plate_hmac → plate_enc, plate_masked, vehicle_type_id: a sale copies them to the new row) and `access_codes` (created_at → expires_at, lifetime fixed at 1 hour) are in 2NF but not 3NF.
 - **Conditional dependencies on nullable references** are reported separately: for each non-null subset we check whether the determinant is unique there. `guest_pass_id`, `entry_code_id`, `exit_code_id` are UNIQUE in `parking_sessions`, so they cause no repetition; `permit_id → vehicle_id` does repeat (many sessions per permit), as do `session_id / code_id / guest_pass_id → vehicle_id` in `gate_events`.
 - The table below separates **redundant values** from **historical facts** (`applied_person_type_id` of a permit session) and **independent references** (`alerts.session_id` of an alert with no event). Assurance differs: composite FKs and CHECKs are enforced by the DBMS; snapshots are written by procedures; `plate_masked` is written by the application and not checked by the database.
 
@@ -117,7 +117,7 @@ Analysis details (candidate keys, FDs and normal form of every relation): design
 | `access_codes.used_at` | session that used it | records when the code was consumed and lets its availability (`valid_flag`) be decided locally, without querying parking_sessions (generated columns cannot read other tables) | procedure sets it in the same transaction as the session's code id; UNIQUE(entry/exit_code_id) |
 | `gate_events.vehicle_id` | session, code, pass | rejected events have no session; the plate is still logged | composite FKs + `ck_events_vehicle_known` |
 | `alerts.session_id` with `event_id` | event's session | OVERSTAY / EXPIRED_PASS have a session but no event; DUPLICATE_ENTRY etc. have both; dedupe needs session_id | composite FK (event_id, session_id) |
-| `vehicles.plate_masked` | plate_hmac (same plate on RETIRED rows) | the decryption key is outside the DB, so the DB cannot build the masked plate; guards need it without the key | written once by the app with the other plate columns |
+| `vehicles.plate_enc`, `plate_masked`, `vehicle_type_id` | plate_hmac (same plate on RETIRED rows) | the decryption key is outside the DB, so the DB cannot build the masked plate; guards need it without the key | written once by the app; `sp_transfer_vehicle` copies them unchanged |
 
 Removed because they were transitive dependencies with no such reason:
 - `parking_sessions.person_id` (card holder = entry_card_id → cards.person_id).
