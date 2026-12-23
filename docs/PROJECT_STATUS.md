@@ -20,7 +20,7 @@ Dec 20-22 (branch `feature/security-testing`), what changed, and what is still o
 | Roles and grants | `sql/roles.sql`, `sql/create_accounts.py` | **new**; five least-privilege roles and login accounts |
 | Application layer | `app/config.py`, `app/crypto.py`, `app/db.py` | **new**; connection settings, HMAC / AES-GCM, pooled connections per role |
 | Gate simulator | `sim/gate_simulator.py` | **new**; multi-threaded gate traffic through the real procedures |
-| Tests | `sql/run_all_tests.sh` (12 suites) | 240 automated checks + a simulator run, all passing on MySQL 8.4.2, 8.0.46 and 26.10.0 |
+| Tests | `sql/run_all_tests.sh` (12 suites) | 245 automated checks + a simulator run, all passing on MySQL 8.4.2 and 8.0.46 (not yet rerun on 26.10.0 after the second review) |
 | Web app (Flask) | — | not started; `app/db.py` and `app/crypto.py` are ready for it |
 | Scheduled events (FR13) | — | not started, no owner yet |
 | Indexes / benchmark | — | not started; the simulator can generate 10k / 100k gate events |
@@ -109,6 +109,18 @@ The database name is fixed: `campusflow`.
 | Overstay was detected up to 59 s late | the views compare timestamps, not whole minutes (X3) |
 | The simulator ignored every guest-pass error | only "already on campus" is expected; anything else fails the run |
 
+**Second review (Dec 23)**
+
+| Problem | Fix |
+|---|---|
+| An EXIT code could be issued although the permit used at entry was revoked, so the gate refused it at once | `sp_create_access_code` checks that permit too (R31) |
+| The docs said MySQL fixes `NOW()` when a CALL starts; inside a procedure it moves with every statement | wording fixed; the code was right (it reads `NOW(3)` once, before the lock) |
+| An exit that waited for its entry was logged at the entry time, not the request time | only `exit_time` / `used_at` / `revoked_at` are raised; `event_time` keeps the request time (X2, C17) |
+| An EXIT code could be older than its session and be refused with CREDENTIAL_MISMATCH | `created_at` is raised to the entry time (X4) |
+| A code revoked after it expired was reported as CODE_REVOKED | CODE_EXPIRED (R32) |
+| Two guards with the same new plate: one got a raw `Duplicate entry`, and the simulator run failed now and then | `sp_issue_guest_pass` retries on the winner's row (C16) |
+| The simulator compared only ACCEPTED / REJECTED on a replay | it compares result, reject reason and session id, and prints where every iteration went |
+
 After pulling, reload `procedures.sql` and `views.sql`, then `roles.sql` (no table change).
 
 ## 4. How to run
@@ -137,8 +149,6 @@ The MySQL server must run in campus time: `time_zone = '+07:00'`.
 ## 5. Notes for each teammate
 
 - **Database (Quyen, Linh):** review the `procedures.sql` diff and the two schema changes.
-  `sp_issue_guest_pass` still returns a raw `Duplicate entry` error when two guards issue a
-  pass for the same new plate at the same instant (data stays correct; message only).
 - **Web (Le Hai Ngoc):** use `app/db.py` (one pool per account, `request_connection(pool, user_id)`);
   direct INSERT / UPDATE must `commit()`; **every writing procedure first COMMITs whatever is pending**
   on the connection, so never call one in the middle of a multi-step write (put the steps in one procedure);
@@ -155,7 +165,7 @@ The MySQL server must run in campus time: `time_zone = '+07:00'`.
 
 | Item | Status |
 |---|---|
-| Scheduled events (FR13: revoke expired codes, OVERSTAY, EXPIRED_PASS) | no owner; system actor ready for them. Lock order vehicle → session → code / pass and re-check after locking; use the same overstay rule as the views (`NOW(3) > entry_time + INTERVAL limit MINUTE`). The gate checks `revoked_at` before `expires_at`, so a code revoked by the event would be reported as CODE_REVOKED: keep CODE_EXPIRED for it |
+| Scheduled events (FR13: revoke expired codes, OVERSTAY, EXPIRED_PASS) | no owner; system actor ready for them. Lock order vehicle → session → code / pass and re-check after locking; use the same overstay rule as the views (`NOW(3) > entry_time + INTERVAL limit MINUTE`). Revoke expired codes with `revoked_at` >= `expires_at`, so the gate keeps reporting CODE_EXPIRED (R32) |
 | Procedure definer | still `root`; a locked `cf_definer` account would be tighter (accepted risk for now) |
 | Analyst view names | to confirm with the reports owner |
 | Separate gate account (`cf_gate`) | not split; the simulator and guard web share `cf_guard` |

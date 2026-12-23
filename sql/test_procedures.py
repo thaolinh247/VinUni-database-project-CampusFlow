@@ -708,6 +708,30 @@ def _(c):
     gate(c, exit_, MAIN_OUT, r.plate, code=tok, want='REJECTED', reason='CREDENTIAL_MISMATCH')
 
 
+@test('R31 permit used at entry revoked and replaced while on campus: EXIT code refused')
+def _(c):
+    r, a, g = registered(c), admin(c), guard(c)
+    gate(c, entry, MAIN_IN, r.plate, card=r.card, want='ACCEPTED')
+    call(c, 'sp_set_permit_status', a, r.permit, 'REVOKED')
+    set_now(c, '2026-12-21 10:15:00')
+    check(call(c, 'sp_issue_permit', a, r.vehicle, None, None, None)[4], 'replacement permit issued')
+    msg = call_refused(c, 'sp_create_access_code', r.user, r.vehicle, 'EXIT', H(uid('code')), None, None)
+    check('used at entry' in msg, msg)
+    eq(q1(c, "SELECT COUNT(*) FROM access_codes WHERE vehicle_id=%s", (r.vehicle,)), 0, 'no code issued')
+    gate(c, exit_, MAIN_OUT, r.plate, card=r.card, want='REJECTED', reason='PERMIT_INVALID')
+    gate(c, override_exit, MAIN_OUT, r.plate, g, want='ACCEPTED')        # the way out
+
+
+@test('R32 expired code already revoked by the cleanup event: still CODE_EXPIRED')
+def _(c):
+    r = registered(c)
+    gate(c, entry, MAIN_IN, r.plate, card=r.card, want='ACCEPTED')
+    code_id, tok = new_code(c, r, 'EXIT')
+    set_now(c, '2026-12-21 11:05:00')
+    ex(c, "UPDATE access_codes SET revoked_at = NOW(3) WHERE code_id=%s", (code_id,))   # what the event will do
+    gate(c, exit_, MAIN_OUT, r.plate, code=tok, want='REJECTED', reason='CODE_EXPIRED')
+
+
 # =====================================================================
 # Queries and time-dependent behaviour that goes through sp_entry
 # =====================================================================
@@ -822,6 +846,22 @@ def _(c):
     _, _, sid, _ = gate(late, entry, MAIN_IN, r.plate, card=r.card, want='ACCEPTED')
     gate(early, exit_, MAIN_OUT, r.plate, card=r.card, want='ACCEPTED')
     eq(q1(c, "SELECT exit_time = entry_time FROM parking_sessions WHERE session_id=%s", (sid,)), 1, 'zero-length session')
+    eq(q1(c, "SELECT event_time = '2026-12-21 10:00:00' FROM gate_events WHERE session_id=%s AND direction='OUT'",
+          (sid,)), 1, 'the log keeps the time of the request')
+    late.close(); early.close()
+
+
+@test('X4 EXIT code requested before the entry committed: not older than its session, so it works')
+def _(c):
+    r = registered(c)
+    late, early = connect('2026-12-21 10:00:01'), connect('2026-12-21 10:00:00')
+    _, _, sid, _ = gate(late, entry, MAIN_IN, r.plate, card=r.card, want='ACCEPTED')
+    code_id, tok = new_code(early, r, 'EXIT')
+    eq(q1(c, "SELECT a.created_at = s.entry_time AND a.expires_at = a.created_at + INTERVAL 1 HOUR "
+             "FROM access_codes a JOIN parking_sessions s ON s.session_id=%s WHERE a.code_id=%s", (sid, code_id)),
+       1, 'created_at = entry_time')
+    set_now(late, '2026-12-21 10:05:00')
+    gate(late, exit_, MAIN_OUT, r.plate, code=tok, want='ACCEPTED')
     late.close(); early.close()
 
 

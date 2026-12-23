@@ -27,9 +27,10 @@
 --     The vehicle row is always locked by PRIMARY KEY (see sp_lock_vehicle_by_plate).
 --     The caller must have no pending writes on the connection: they would be committed here.
 --     Work that must be atomic belongs in one procedure, not in several calls.
---   * Time = NOW(3), read once per call. NOW() is fixed when the CALL starts, so validity is
---     judged at the moment the request arrived, not when the vehicle lock was obtained.
---     Tests move the clock with SET TIMESTAMP.
+--   * Time = NOW(3), read once per call into v_now, BEFORE waiting for the vehicle lock: validity
+--     is judged when the request arrived, not when the lock was obtained. Never call NOW() again
+--     later in a procedure: inside a procedure it moves with every statement (it is fixed only
+--     inside a function or trigger). Tests move the clock with SET TIMESTAMP.
 --   * HMACs are computed by the app; no raw plate / card UID / code reaches the DB.
 --   * Every procedure with a user parameter also requires it to equal @app_user_id, which
 --     the backend sets on the connection for the logged-in user (fn_is_app_actor).
@@ -346,7 +347,11 @@ BEGIN
         IF v_code_type <> 'ENTRY' THEN SET v_reason = 'CODE_WRONG_TYPE', v_failed_scan = TRUE; LEAVE checks; END IF;
         IF v_code_used IS NOT NULL THEN SET v_reason = 'CODE_USED', v_failed_scan = TRUE; LEAVE checks; END IF;
         IF v_code_revoked IS NOT NULL THEN
-          SET v_reason = IF(v_code_attempts >= 5, 'CODE_LOCKED', 'CODE_REVOKED'), v_failed_scan = TRUE;
+          -- revoked after it had expired (cleanup event, new code): the reason stays CODE_EXPIRED
+          SET v_reason = CASE WHEN v_code_attempts >= 5 THEN 'CODE_LOCKED'
+                              WHEN v_code_revoked >= v_code_expires THEN 'CODE_EXPIRED'
+                              ELSE 'CODE_REVOKED' END,
+              v_failed_scan = TRUE;
           LEAVE checks;
         END IF;
         IF v_code_expires <= v_now THEN SET v_reason = 'CODE_EXPIRED', v_failed_scan = TRUE; LEAVE checks; END IF;
@@ -473,6 +478,7 @@ BEGIN
   DECLARE v_session BIGINT UNSIGNED DEFAULT NULL;
   DECLARE v_s_permit, v_s_pass INT UNSIGNED DEFAULT NULL;
   DECLARE v_s_entry DATETIME(3);
+  DECLARE v_exit DATETIME(3);                          -- end of the session, >= its entry time
   DECLARE v_permit_status VARCHAR(10);
   DECLARE v_pass_status VARCHAR(10);
   DECLARE v_pass_until DATETIME(3);
@@ -572,8 +578,9 @@ BEGIN
         INTO v_session, v_s_permit, v_s_pass, v_s_entry
       FROM parking_sessions WHERE vehicle_id = v_vehicle_id AND open_flag = 1 FOR UPDATE;
       -- v_now was read before waiting for the lock: an exit that started before the entry
-      -- committed must not end the session before it began (ck_sessions_times).
-      IF v_s_entry > v_now THEN SET v_now = v_s_entry; END IF;
+      -- committed must not end the session before it began (ck_sessions_times). Only the state
+      -- changes (exit_time, used_at, revoked_at) use v_exit; the checks and the log keep v_now.
+      SET v_exit = GREATEST(v_now, COALESCE(v_s_entry, v_now));
     END IF;
     IF p_card_uid_hmac IS NOT NULL THEN
       SELECT c.card_id, c.person_id, c.status, p.status
@@ -627,7 +634,11 @@ BEGIN
         IF v_code_type <> 'EXIT' THEN SET v_reason = 'CODE_WRONG_TYPE', v_failed_scan = TRUE; LEAVE checks; END IF;
         IF v_code_used IS NOT NULL THEN SET v_reason = 'CODE_USED', v_failed_scan = TRUE; LEAVE checks; END IF;
         IF v_code_revoked IS NOT NULL THEN
-          SET v_reason = IF(v_code_attempts >= 5, 'CODE_LOCKED', 'CODE_REVOKED'), v_failed_scan = TRUE;
+          -- revoked after it had expired (cleanup event, new code): the reason stays CODE_EXPIRED
+          SET v_reason = CASE WHEN v_code_attempts >= 5 THEN 'CODE_LOCKED'
+                              WHEN v_code_revoked >= v_code_expires THEN 'CODE_EXPIRED'
+                              ELSE 'CODE_REVOKED' END,
+              v_failed_scan = TRUE;
           LEAVE checks;
         END IF;
         IF v_code_expires <= v_now THEN SET v_reason = 'CODE_EXPIRED', v_failed_scan = TRUE; LEAVE checks; END IF;
@@ -647,13 +658,13 @@ BEGIN
 
     IF v_reason IS NULL AND v_session IS NOT NULL THEN
       UPDATE parking_sessions
-      SET exit_time = v_now, exit_lane_id = p_lane_id, exit_code_id = v_use_code
+      SET exit_time = v_exit, exit_lane_id = p_lane_id, exit_code_id = v_use_code
       WHERE session_id = v_session;
       IF v_use_code IS NOT NULL THEN
-        UPDATE access_codes SET used_at = v_now WHERE code_id = v_use_code;
+        UPDATE access_codes SET used_at = v_exit WHERE code_id = v_use_code;
       END IF;
       -- a session that closes (by any means) revokes the vehicle's valid EXIT code
-      UPDATE access_codes SET revoked_at = v_now
+      UPDATE access_codes SET revoked_at = v_exit
       WHERE vehicle_id = v_vehicle_id AND valid_flag = 1 AND code_type = 'EXIT';
     ELSEIF v_failed_scan THEN
       CALL sp_code_failed_scan(v_vehicle_id, v_now, v_locked_code);
@@ -751,7 +762,8 @@ END//
 
 -- The app makes a long random token, shows it as a QR code and passes only its HMAC.
 -- ENTRY: vehicle not on campus. EXIT: vehicle has an open session.
--- Needs a permit valid now. A valid code the vehicle already has is revoked (FR8).
+-- Needs a permit valid now; for EXIT, also the permit used at entry still ACTIVE, because the
+-- exit checks that one (test R31). A valid code the vehicle already has is revoked (FR8).
 CREATE PROCEDURE sp_create_access_code(
   IN  p_owner_user_id INT UNSIGNED,
   IN  p_vehicle_id    INT UNSIGNED,
@@ -765,6 +777,8 @@ BEGIN
   DECLARE v_owner, v_user_person INT UNSIGNED DEFAULT NULL;
   DECLARE v_status VARCHAR(10);
   DECLARE v_open BIGINT UNSIGNED DEFAULT NULL;
+  DECLARE v_s_permit INT UNSIGNED DEFAULT NULL;
+  DECLARE v_s_entry DATETIME(3) DEFAULT NULL;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
 
   SET p_code_id = NULL, p_expires_at = NULL;
@@ -796,13 +810,21 @@ BEGIN
                    AND valid_from <= v_now AND (valid_until IS NULL OR valid_until > v_now)) THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'access code: vehicle has no valid permit';
   END IF;
-  SELECT session_id INTO v_open FROM parking_sessions
+  SELECT session_id, permit_id, entry_time INTO v_open, v_s_permit, v_s_entry FROM parking_sessions
   WHERE vehicle_id = p_vehicle_id AND open_flag = 1 FOR UPDATE;
   IF p_code_type = 'ENTRY' AND v_open IS NOT NULL THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'access code: vehicle is on campus, an ENTRY code is not possible';
   END IF;
   IF p_code_type = 'EXIT' AND v_open IS NULL THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'access code: vehicle is not on campus, an EXIT code is not possible';
+  END IF;
+  IF p_code_type = 'EXIT' THEN
+    IF NOT EXISTS (SELECT 1 FROM permits WHERE permit_id = v_s_permit AND status = 'ACTIVE') THEN
+      SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = 'access code: the permit used at entry is no longer ACTIVE, ask a guard to let the vehicle out';
+    END IF;
+    -- a request that started before the entry committed: the code must not be older than its session
+    SET v_now = GREATEST(v_now, v_s_entry);
   END IF;
 
   UPDATE access_codes SET revoked_at = v_now WHERE vehicle_id = p_vehicle_id AND valid_flag = 1;
@@ -878,6 +900,8 @@ BEGIN
   DECLARE v_now DATETIME(3);
   DECLARE v_vehicle, v_owner INT UNSIGNED DEFAULT NULL;
   DECLARE v_vtype TINYINT UNSIGNED;
+  DECLARE v_done BOOLEAN DEFAULT FALSE;
+  DECLARE v_try TINYINT DEFAULT 0;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
 
   SET p_guest_pass_id = NULL, p_vehicle_id = NULL;
@@ -903,30 +927,51 @@ BEGIN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'guest pass: valid_until must be in the future';
   END IF;
 
-  CALL sp_lock_vehicle_by_plate(p_plate_hmac, v_vehicle, v_owner, v_vtype);
-  IF EXISTS (SELECT 1 FROM blacklist b JOIN vehicles v ON v.vehicle_id = b.vehicle_id
-             WHERE v.plate_hmac = p_plate_hmac AND b.valid_from <= v_now
-               AND (b.valid_until IS NULL OR b.valid_until > v_now)) THEN
-    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'guest pass: plate is blacklisted';
-  END IF;
-  IF v_vehicle IS NOT NULL AND v_owner IS NOT NULL THEN
-    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'guest pass: vehicle is registered to an owner';
-  END IF;
-
-  IF v_vehicle IS NULL THEN
-    IF p_plate_enc IS NULL OR p_plate_masked IS NULL OR p_vehicle_type_id IS NULL THEN
-      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'guest pass: new plate needs plate_enc, plate_masked and vehicle type';
+  -- A new plate has no row to lock, so two guards can both try to create it. The loser waits on
+  -- uq_vehicles_active_plate, starts again and finds the winner's row (test C16).
+  WHILE NOT v_done DO
+    SET v_try = v_try + 1;
+    IF v_try > 1 THEN
+      SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+      START TRANSACTION;
     END IF;
-    INSERT INTO vehicles (vehicle_type_id, owner_person_id, plate_hmac, plate_enc, plate_masked)
-    VALUES (p_vehicle_type_id, NULL, p_plate_hmac, p_plate_enc, p_plate_masked);
-    SET v_vehicle = LAST_INSERT_ID();
-  ELSEIF EXISTS (SELECT 1 FROM parking_sessions WHERE vehicle_id = v_vehicle AND open_flag = 1) THEN
-    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'guest pass: vehicle is already on campus';
-  ELSE
-    UPDATE guest_passes gp SET gp.status = 'REVOKED'
-    WHERE gp.vehicle_id = v_vehicle AND gp.status = 'ACTIVE'
-      AND NOT EXISTS (SELECT 1 FROM parking_sessions s WHERE s.guest_pass_id = gp.guest_pass_id);
-  END IF;
+    CALL sp_lock_vehicle_by_plate(p_plate_hmac, v_vehicle, v_owner, v_vtype);
+    IF EXISTS (SELECT 1 FROM blacklist b JOIN vehicles v ON v.vehicle_id = b.vehicle_id
+               WHERE v.plate_hmac = p_plate_hmac AND b.valid_from <= v_now
+                 AND (b.valid_until IS NULL OR b.valid_until > v_now)) THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'guest pass: plate is blacklisted';
+    END IF;
+    IF v_vehicle IS NOT NULL AND v_owner IS NOT NULL THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'guest pass: vehicle is registered to an owner';
+    END IF;
+
+    IF v_vehicle IS NULL THEN
+      IF p_plate_enc IS NULL OR p_plate_masked IS NULL OR p_vehicle_type_id IS NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'guest pass: new plate needs plate_enc, plate_masked and vehicle type';
+      END IF;
+      BEGIN
+        DECLARE v_msg TEXT;
+        DECLARE EXIT HANDLER FOR 1062
+        BEGIN
+          GET STACKED DIAGNOSTICS CONDITION 1 v_msg = MESSAGE_TEXT;
+          IF v_try >= 3 OR v_msg NOT LIKE '%uq_vehicles_active_plate%' THEN RESIGNAL; END IF;
+          ROLLBACK;                       -- also drops the lock left by the failed insert
+          SET v_done = FALSE;
+        END;
+        SET v_done = TRUE;
+        INSERT INTO vehicles (vehicle_type_id, owner_person_id, plate_hmac, plate_enc, plate_masked)
+        VALUES (p_vehicle_type_id, NULL, p_plate_hmac, p_plate_enc, p_plate_masked);
+        SET v_vehicle = LAST_INSERT_ID();
+      END;
+    ELSEIF EXISTS (SELECT 1 FROM parking_sessions WHERE vehicle_id = v_vehicle AND open_flag = 1) THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'guest pass: vehicle is already on campus';
+    ELSE
+      SET v_done = TRUE;
+      UPDATE guest_passes gp SET gp.status = 'REVOKED'
+      WHERE gp.vehicle_id = v_vehicle AND gp.status = 'ACTIVE'
+        AND NOT EXISTS (SELECT 1 FROM parking_sessions s WHERE s.guest_pass_id = gp.guest_pass_id);
+    END IF;
+  END WHILE;
 
   INSERT INTO guest_passes (vehicle_id, person_type_id, issued_by, visitor_name,
                             visitor_phone_enc, issued_at, valid_until)
