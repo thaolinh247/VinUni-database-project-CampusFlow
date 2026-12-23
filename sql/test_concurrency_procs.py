@@ -1,11 +1,11 @@
-"""Procedure-level concurrency tests for CampusFlow (docs/test_plan.md C1-C9, C11, C13-C17, R27).
+"""Procedure-level concurrency tests for CampusFlow (docs/test_plan.md C1-C9, C11-C17, R27).
 
 Threads with their own connections are released at the same instant (threading.Barrier)
 and call the real procedures, like gates and browser tabs would. Each scenario runs
 ROUNDS times on fresh fixtures; after every scenario the global invariants are checked.
 A deadlock or any unexpected error fails the test.
 
-Run after test_procedures.py's setup (fresh schema + seed + procedures.sql):
+Run after test_procedures.py's setup (fresh schema + seed + procedures.sql + jobs.sql):
   python3 test_concurrency_procs.py
 """
 import itertools
@@ -381,6 +381,55 @@ def _(c):
     row = q(c, "SELECT s.exit_time = s.entry_time, e.event_time < s.entry_time FROM gate_events e "
                "JOIN parking_sessions s ON s.session_id = e.session_id WHERE e.request_id = %s", (rid_out,))
     if row != [(1, 1)]: return f'exit at entry time, request logged earlier: {row}'
+
+@scenario('C12 the overstay / expired-pass job runs while the vehicle exits')
+def _(c):
+    g, plate = guard(c), H(uid('plate'))
+    guest_pass(c, g, plate, ptype=DELIVERY, valid_until='2026-12-21 10:20:00')
+    sid = entry(c, MAIN_IN, plate)[2]
+
+    def at_1031(fn):
+        def job(k):
+            set_now(k, '2026-12-21 10:31:00')
+            return fn(k)
+        return job
+    res = race(at_1031(lambda k: exit_(k, MAIN_OUT, plate)), at_1031(lambda k: call(k, 'sp_job_session_alerts')))
+    if errors(res): return f'errors {errors(res)}'
+    if res[0][0] != 'ACCEPTED': return f'exit not accepted: {res[0]}'
+    n = dict(q(c, "SELECT alert_type, COUNT(*) FROM alerts WHERE session_id = %s GROUP BY alert_type", (sid,)))
+    # EXPIRED_PASS comes from whichever was first; OVERSTAY only if the job was
+    if n.get('EXPIRED_PASS') != 1 or n.get('OVERSTAY', 0) > 1: return f'alerts {n}'
+
+
+@scenario('C12b the job waits for a vehicle that is leaving: no alert for the closed session', rounds=5)
+def _(c):
+    g, plate = guard(c), H(uid('plate'))
+    _, vehicle = guest_pass(c, g, plate, ptype=DELIVERY)
+    sid = entry(c, MAIN_IN, plate)[2]
+    locked = threading.Event()
+
+    def slow_exit(k):                # the writes of an exit, committed late, on a connection we control
+        set_now(k, '2026-12-21 10:31:00')
+        cur = k.cursor()
+        cur.execute("SELECT 1 FROM vehicles WHERE vehicle_id = %s FOR UPDATE", (vehicle,)); cur.fetchall()
+        locked.set(); time.sleep(0.3)                        # the job finds the open session and waits
+        cur.execute("UPDATE parking_sessions SET exit_time = NOW(3), exit_lane_id = %s WHERE session_id = %s",
+                    (MAIN_OUT, sid))
+        cur.execute("INSERT INTO gate_events (request_id, lane_id, vehicle_id, session_id, direction, result, "
+                    "event_time) VALUES (%s,%s,%s,%s,'OUT','ACCEPTED',NOW(3))", (uid('req'), MAIN_OUT, vehicle, sid))
+        k.commit(); cur.close()
+
+    def job(k):
+        set_now(k, '2026-12-21 10:31:00')
+        locked.wait(5)
+        t0 = time.time()
+        call(k, 'sp_job_session_alerts')
+        return time.time() - t0
+    res = race(slow_exit, job)
+    if errors(res): return f'errors {errors(res)}'
+    if res[1] < 0.2: return f'the job did not wait: {res[1]:.3f} s'
+    n = q1(c, "SELECT COUNT(*) FROM alerts WHERE session_id = %s", (sid,))
+    if n: return f'{n} alerts for a session already closed'
 
 
 print(f'{len(failures)} failed')

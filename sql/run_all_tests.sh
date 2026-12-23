@@ -2,7 +2,7 @@
 # Runs every test suite and stops at the first one that fails: every suite exits with a code
 # other than 0 when a check fails, and pipefail passes it through the filters below. Suites 1, 2, 3 and 12 start from a freshly rebuilt database
 # (test_constraints.sql writes rows directly, bypassing the procedures); suites 3-10 share one.
-# Load order: schema -> seed -> procedures -> triggers -> views -> roles.
+# Load order: schema -> seed -> procedures -> jobs -> triggers -> views -> roles.
 # Reloading procedures.sql or views.sql drops their routines / views and the grants on them,
 # so roles.sql must always run after them (fresh() does).
 # WARNING: drops and recreates the `campusflow` database, and replaces the cf_* MySQL accounts
@@ -22,12 +22,25 @@ if [ -z "${MYSQL:-}" ]; then
 fi
 export CF_TEST_ACCOUNTS=recreate
 
+# An incomplete set of account passwords would only stop the run at suite 9, after the old
+# accounts are gone. Check it before anything is changed; no password at all is fine.
+python3 - <<'PY'
+import os, sys
+sys.path.insert(0, '../app')
+import config
+from create_accounts import passwords_from_env
+config.load_dotenv()
+if any(k.startswith('CF_DB_PASSWORD_') and v for k, v in os.environ.items()):
+    passwords_from_env()
+PY
+
 # Call fresh on a line of its own: inside `fresh && cmd` Bash ignores set -e in the function,
 # so a failed load would go unnoticed and the tests would run on a half-built database.
 fresh() {
   $MYSQL < schema.sql
   $MYSQL < seed_minimal.sql
   $MYSQL campusflow < procedures.sql
+  $MYSQL campusflow < jobs.sql           # not events.sql: the tests call the jobs themselves
   $MYSQL campusflow < triggers.sql
   $MYSQL campusflow < views.sql
   $MYSQL campusflow < roles.sql

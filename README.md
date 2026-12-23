@@ -157,16 +157,19 @@ Relationships (summary):
     ├── seed_minimal.sql       # lookup data, gates, lanes, access policies
     ├── procedures.sql         # stored procedures: gate entry/exit, overrides, access codes, guest passes,
     │                          #   permits (issue / status), vehicle registration and sales, bans, alerts
+    ├── jobs.sql               # scheduled jobs (FR13): overstay / expired-pass alerts, expired codes
+    ├── events.sql             # runs the jobs every minute
     ├── triggers.sql           # system actor, append-only logs, locked columns, audit_logs
     ├── views.sql              # guard / analyst views, owner read procedures, login lookup
     ├── roles.sql              # MySQL roles r_guard, r_owner, r_admin, r_analyst, r_auth and their grants
     ├── create_accounts.py     # creates the cf_* login accounts from .env and gives each its role
+    ├── seed_demo.py          # demo accounts, vehicles, cards, permits and guest passes
     ├── policy_select.sql      # reference query for choosing the access policy
     ├── test_constraints.sql   # constraint smoke tests (37 expected rejections)
     ├── run_tests.py           # runs test_constraints.sql and reports PASS / FAIL
     ├── test_concurrency_db.py # DB-level race tests (same vehicle, same EXIT code)
     ├── test_procedures.py     # procedure tests (test plan P, R, Q, T)
-    ├── test_concurrency_procs.py # procedure race tests (test plan C1-C9, C11, C13-C17, R27)
+    ├── test_concurrency_procs.py # procedure race tests (test plan C1-C9, C11-C17, R27)
     ├── test_audit.py          # triggers: append-only, audit actor and content, locked columns
     ├── test_admin_procs.py    # register vehicle, permit status, lift ban, resolve alert
     ├── test_actor_match.py    # every procedure with a user refuses a caller other than @app_user_id
@@ -195,10 +198,16 @@ cp .env.example .env          # then fill in keys and passwords (see the comment
 mysql -u root -p < sql/schema.sql
 mysql -u root -p < sql/seed_minimal.sql
 mysql -u root -p campusflow < sql/procedures.sql
+mysql -u root -p campusflow < sql/jobs.sql
 mysql -u root -p campusflow < sql/triggers.sql
 mysql -u root -p campusflow < sql/views.sql
 mysql -u root -p campusflow < sql/roles.sql
 python3 sql/create_accounts.py   # cf_guard, cf_owner, cf_admin, cf_analyst, cf_auth from .env
+mysql -u root -p campusflow < sql/events.sql   # runs the jobs every minute; leave it out before running a suite by hand
+
+# Optional: demo data (5 web accounts, vehicles, cards, permits, guest passes; CF_DEMO_PASSWORD in .env).
+# Run it again after step 2, which rebuilds the database.
+python3 sql/seed_demo.py
 
 # 2. All tests (drops and rebuilds `campusflow`; replaces the cf_* accounts, then restores them from .env)
 MYSQL="mysql -u root -p" bash sql/run_all_tests.sh
