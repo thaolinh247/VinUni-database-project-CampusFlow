@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% block content %}
+<h4 class="mb-3">Bảo vệ</h4>
+{% for msg in get_flashed_messages() %}<div class="alert alert-info">{{ msg }}</div>{% endfor %}
+
+<div class="row g-3 mb-4">
+  <div class="col-md-6">
+    <div class="bg-white p-3 border rounded">
+      <h6>Quẹt cổng</h6>
+      <form method="post" action="{{ url_for('guard_gate') }}" class="row g-2">
+        <div class="col-7">
+          <select class="form-select" name="lane_id">
+            {% for l in lanes %}<option value="{{ l.lane_id }}">{{ l.gate_name }} / {{ l.lane_name }} ({{ l.direction }})</option>{% endfor %}
+          </select>
+        </div>
+        <div class="col-5">
+          <select class="form-select" name="direction">
+            <option value="IN">Vào</option><option value="OUT">Ra</option>
+          </select>
+        </div>
+        <div class="col-6"><input class="form-control" name="plate" placeholder="Biển số" required></div>
+        <div class="col-6"><input class="form-control" name="card" placeholder="UID thẻ (nếu có)"></div>
+        <div class="col-6"><input class="form-control" name="code" placeholder="Mã QR (nếu có)"></div>
+        <div class="col-6"><button class="btn btn-primary w-100">Gửi</button></div>
+      </form>
+    </div>
+  </div>
+
+  <div class="col-md-6">
+    <div class="bg-white p-3 border rounded">
+      <h6>Cấp vé khách</h6>
+      <form method="post" action="{{ url_for('guard_guest') }}" class="row g-2">
+        <div class="col-6"><input class="form-control" name="plate" placeholder="Biển số" required></div>
+        <div class="col-6">
+          <select class="form-select" name="vehicle_type_id">
+            {% for t in vtypes %}<option value="{{ t.vehicle_type_id }}">{{ t.name }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="col-6">
+          <select class="form-select" name="person_type_id">
+            {% for t in gtypes %}<option value="{{ t.person_type_id }}">{{ t.name }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="col-6"><input class="form-control" name="visitor_name" placeholder="Tên khách" required></div>
+        <div class="col-6"><input class="form-control" name="phone" placeholder="Điện thoại (tùy chọn)"></div>
+        <div class="col-6"><input class="form-control" type="datetime-local" name="valid_until" required></div>
+        <div class="col-12"><button class="btn btn-primary w-100">Cấp vé</button></div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<h6>Xe đang trong trường</h6>
+<table class="table table-sm table-bordered bg-white mb-4">
+  <thead class="table-light"><tr><th>Biển</th><th>Loại</th><th>Đối tượng</th><th>Căn cứ</th><th>Cổng vào</th></tr></thead>
+  <tbody>
+  {% for s in sessions %}
+    <tr><td>{{ s.plate_masked }}</td><td>{{ s.vehicle_type }}</td><td>{{ s.person_type }}</td>
+        <td>{{ s.authorization }}</td><td>{{ s.entry_gate }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<h6>Cảnh báo chưa xử lý</h6>
+<table class="table table-sm table-bordered bg-white mb-4">
+  <thead class="table-light"><tr><th>Loại</th><th>Biển</th><th>Lúc</th><th></th></tr></thead>
+  <tbody>
+  {% for a in alerts %}
+    <tr><td>{{ a.alert_type }}</td><td>{{ a.plate_masked or '' }}</td><td>{{ a.created_at }}</td>
+        <td><form method="post" action="{{ url_for('guard_resolve', aid=a.alert_id) }}">
+              <button class="btn btn-sm btn-outline-success">Xử lý</button></form></td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<h6>Sự kiện gần đây</h6>
+<table class="table table-sm table-bordered bg-white">
+  <thead class="table-light"><tr><th>Giờ</th><th>Cổng</th><th>Biển</th><th>Chiều</th><th>Kết quả</th><th>Lý do</th></tr></thead>
+  <tbody>
+  {% for e in events %}
+    <tr><td>{{ e.event_time }}</td><td>{{ e.gate_name }} / {{ e.lane_name }}</td><td>{{ e.plate_masked or '' }}</td>
+        <td>{{ e.direction }}</td><td>{{ e.result }}</td><td>{{ e.reject_reason or '' }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

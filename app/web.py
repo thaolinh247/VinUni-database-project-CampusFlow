@@ -3,7 +3,7 @@ import os
 import bcrypt
 from dotenv import load_dotenv
 from flask import Flask, render_template, request, session, redirect, url_for, flash
-
+from uuid import uuid4
 load_dotenv()          # đưa biến từ .env vào os.environ trước khi đọc
 import crypto
 KEYS = crypto.load_keys()
@@ -78,7 +78,8 @@ def dashboard():
         return redirect(url_for("admin_home"))
     if session["role"] == "OWNER":
         return redirect(url_for("owner_home"))
-    abort(501)                     # GUARD / ANALYST chưa làm
+    if session["role"] == "GUARD":
+        return redirect(url_for("guard_home"))
 
 
 @app.route("/admin")
@@ -342,6 +343,84 @@ def admin_permit_status(pid):
     except MySQLError as e:
         flash(f"Không đổi được: {e.msg}")
     return redirect(url_for("admin_permits"))
+
+@app.route("/guard")
+@login_required("GUARD")
+def guard_home():
+    with db.request_connection(POOLS["cf_guard"], session["user_id"]) as conn:
+        cur = conn.cursor(dictionary=True)
+        cur.execute("SELECT lane_id, gate_name, lane_name, direction FROM v_guard_lanes "
+                    "ORDER BY gate_name, lane_name")
+        lanes = cur.fetchall()
+        cur.execute("SELECT * FROM v_guard_open_sessions ORDER BY session_id DESC LIMIT 50")
+        sessions = cur.fetchall()
+        cur.execute("SELECT * FROM v_guard_recent_events ORDER BY event_id DESC LIMIT 20")
+        events = cur.fetchall()
+        cur.execute("SELECT * FROM v_guard_open_alerts ORDER BY alert_id DESC")
+        alerts = cur.fetchall()
+        cur.execute("SELECT * FROM v_guard_guest_types")
+        gtypes = cur.fetchall()
+        cur.execute("SELECT * FROM v_guard_vehicle_types")
+        vtypes = cur.fetchall()
+        cur.close()
+    return render_template("guard/home.html", lanes=lanes, sessions=sessions, events=events,
+                           alerts=alerts, gtypes=gtypes, vtypes=vtypes)
+
+
+@app.route("/guard/gate", methods=["POST"])
+@login_required("GUARD")
+def guard_gate():
+    try:
+        lane = int(request.form["lane_id"])
+        ph = crypto.plate_hmac(KEYS, crypto.normalize_plate(request.form["plate"]))
+        card = request.form.get("card", "").strip()
+        code = request.form.get("code", "").strip()
+        ch = crypto.card_hmac(KEYS, crypto.normalize_card_uid(card)) if card else None
+        kh = crypto.code_hmac(KEYS, code) if code else None
+        proc = "sp_entry" if request.form["direction"] == "IN" else "sp_exit"
+        with db.request_connection(POOLS["cf_guard"], session["user_id"]) as conn:
+            out, _ = db.call_proc(conn, proc, (uuid4().hex, lane, ph, ch, kh, None, None, None))
+        # out[5] = result, out[6] = reject_reason, out[7] = session_id
+        msg = f"{proc}: {out[5]}"
+        if out[6]:
+            msg += f" ({out[6]})"
+        flash(msg + f", phiên {out[7]}")
+    except Exception as e:           # gồm MySQLError và InvalidValue của crypto
+        flash(f"Lỗi: {getattr(e, 'msg', e)}")
+    return redirect(url_for("guard_home"))
+
+
+@app.route("/guard/guest", methods=["POST"])
+@login_required("GUARD")
+def guard_guest():
+    try:
+        plate = crypto.normalize_plate(request.form["plate"])
+        ph, pe, pm = crypto.plate_columns(KEYS, plate)
+        phone = request.form.get("phone", "").strip()
+        phone_blob = (crypto.phone_enc(KEYS, phone, "guest_passes.visitor_phone_enc")
+                      if phone else None)
+        until = datetime.fromisoformat(request.form["valid_until"])
+        with db.request_connection(POOLS["cf_guard"], session["user_id"]) as conn:
+            out, _ = db.call_proc(conn, "sp_issue_guest_pass", (
+                session["user_id"], ph, pe, pm, int(request.form["vehicle_type_id"]),
+                int(request.form["person_type_id"]), request.form["visitor_name"].strip()[:100],
+                phone_blob, until, None, None))
+        flash(f"Đã cấp vé khách {out[9]} cho xe {pm}")
+    except Exception as e:
+        flash(f"Không cấp được vé: {getattr(e, 'msg', e)}")
+    return redirect(url_for("guard_home"))
+
+
+@app.route("/guard/alerts/<int:aid>/resolve", methods=["POST"])
+@login_required("GUARD")
+def guard_resolve(aid):
+    try:
+        with db.request_connection(POOLS["cf_guard"], session["user_id"]) as conn:
+            db.call_proc(conn, "sp_resolve_alert", (session["user_id"], aid))
+        flash("Đã xử lý cảnh báo")
+    except Exception as e:
+        flash(f"Không xử lý được: {getattr(e, 'msg', e)}")
+    return redirect(url_for("guard_home"))
 
 if __name__ == "__main__":
     app.run(debug=True)
