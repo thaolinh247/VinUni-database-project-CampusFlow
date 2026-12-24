@@ -4,7 +4,7 @@ Owner: Security & Testing (Hoang Ngoc), with Database (Quyen) writing each proce
 Rule from CONTEXT.md §10: write these tests together with each procedure, not after.
 Schema-level tests already pass: `test_constraints.sql` (37 rejections, each checked by error number and constraint / message) and `test_concurrency_db.py` (DB backstop for the two race cases). The tests below go through the procedures, the same way the gate simulator will.
 
-**Status (Dec 20):** implemented in `sql/test_procedures.py` (P1–P8, R1–R26, Q1–Q2, T4–T6, plus extra checks R28–R30, X1; 58 checks as of Dec 23) and `sql/test_concurrency_procs.py` (C1–C9, C11, C3b, C6b, R27; 50 rounds each, C1 / C6 / C8 / C11 also passed at 300 rounds). All pass on MySQL 8.0.46. Still to do with the scheduled events: C12, T1–T3; T7 is covered by `test_constraints.sql`. Run everything with `bash sql/run_all_tests.sh`.
+**Status (Dec 20):** implemented in `sql/test_procedures.py` (P1–P8, R1–R26, Q1–Q2, T1–T6, plus extra checks R28–R30, X1; 61 checks as of Dec 23) and `sql/test_concurrency_procs.py` (C1–C9, C11–C17, C3b, C6b, C12b, R27; 50 rounds each, C1 / C6 / C8 / C11 also passed at 300 rounds). All pass on MySQL 8.0.46. The scheduled jobs (`sql/jobs.sql`) are called directly by C12, C12b, T1–T3 and R32. T7 is covered by `test_constraints.sql`. Run everything with `bash sql/run_all_tests.sh`.
 
 Every test also checks the log: exactly one `gate_events` row per request_id, with the expected `result` and `reject_reason`; for accepted events, lane and credential equal the session's.
 
@@ -55,7 +55,7 @@ Every test also checks the log: exactly one `gate_events` row per request_id, wi
 | R26 | Owner revokes a code while the vehicle is on campus | Code revoked; session stays open until a real exit |
 | R27 | Two admins issue overlapping permits for one vehicle at the same instant | Exactly one succeeds (vehicle row lock; trigger as backstop) |
 | R31 | Permit used at entry revoked while on campus, replacement permit issued, owner creates an EXIT code | Refused, no code issued; card exit rejected PERMIT_INVALID; guard override lets the vehicle out (Dec 23) |
-| R32 | Expired EXIT code already revoked by the cleanup event | Rejected CODE_EXPIRED, not CODE_REVOKED (Dec 23) |
+| R32 | Expired code revoked later, by the cleanup event or by a new code; and a code cancelled while still valid | Gate CODE_EXPIRED and `sp_owner_codes` EXPIRED; the cancelled code stays CODE_REVOKED / REVOKED (Dec 23) |
 | X4 | EXIT code requested before the entry committed | created_at = entry_time; the code works (Dec 23) |
 | Q1 | Guest vehicle with 2 old guest-pass sessions is registered to B; B opens owner history | B sees only sessions with B's vehicle permit (none of the guest sessions) |
 | Q2 | Per-type statistics after Q1 | The 2 old sessions still count as VISITOR/DELIVERY, not as B's type |
@@ -77,9 +77,10 @@ Every test also checks the log: exactly one `gate_events` row per request_id, wi
 | C13 | Two different requests with the same request_id at the same instant | One is processed, the other gets REQUEST_CONFLICT; one gate_events row, one session (Dec 22) |
 | C14 | sp_transfer_vehicle and sp_register_vehicle for the same plate at the same instant | Sale succeeds, registration refused (plate already ACTIVE); no deadlock; one ACTIVE row, owned by the buyer (Dec 22) |
 | C15 | Admin edits an unused policy while the first session is opened with it | Entry accepted; session and policy have the same limit; the edit wins (60) or is refused (30) (Dec 23) |
-| C16 | Two guards issue a guest pass for the same new plate at the same instant | Both succeed; one vehicle row; exactly one ACTIVE pass (Dec 23) |
+| C16 | Two guards issue a guest pass for the same new plate at the same instant | Both succeed; one vehicle row; exactly one ACTIVE pass, the other REVOKED: the latest issue wins, by design (Dec 23) |
 | C17 | sp_exit waits for the vehicle lock while the entry commits, real clock (5 rounds) | Exit accepted; exit_time = entry_time; event_time = time of the request (Dec 23) |
 | C12 | Overstay / expired-pass scheduled event runs while the vehicle exits | No OVERSTAY / EXPIRED_PASS alert for a session already closed; no deadlock (event locks vehicle → session like the procedures) |
+| C12b | The job has found an open session and waits for the vehicle lock while the exit commits | No alert for the closed session; the other overstaying vehicles get theirs in the same run |
 
 Lock order for every writer, procedures and scheduled events alike: vehicle row first, then session, then code / permit / pass. C1–C12 run through the gate simulator (many threads, many rounds) and check the invariants after each round.
 
@@ -87,8 +88,8 @@ Lock order for every writer, procedures and scheduled events alike: vehicle row 
 
 | # | Scenario | Expected |
 |---|---|---|
-| T1 | DELIVERY enters (P3, 30 min); admin changes P3 to 60 min; overstay job runs at minute 40 | OVERSTAY raised for the old session (uses snapshot 30) |
-| T2 | Overstay job runs twice | Still one OVERSTAY alert per session |
+| T1 | DELIVERY enters (P3, 30 min); editing P3 is refused (used), so the admin replaces it with a 60 min policy; job runs at minutes 30 and 40 | OVERSTAY raised for the old session (uses snapshot 30) |
+| T2 | Overstay job runs twice, and again after the alert is resolved | Still one OVERSTAY alert per session |
 | T3 | Guest pass expires while vehicle is on campus | EXPIRED_PASS alert; exit with the pass still accepted |
 | T4 | Policy window crossing midnight (22:00–06:00) at 23:59, 00:00, 05:59, 06:00 | Correct allow/deny at each boundary |
 | T5 | Two ALLOW policies, same priority: DELIVERY any vehicle 30 min vs DELIVERY motorcycle at gate A 60 min; motorcycle enters gate A | Session gets the specific policy (60 min); car at gate A gets 30 min (checked already with policy_select.sql) |

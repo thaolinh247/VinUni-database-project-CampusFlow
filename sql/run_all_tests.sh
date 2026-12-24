@@ -2,11 +2,12 @@
 # Runs every test suite and stops at the first one that fails: every suite exits with a code
 # other than 0 when a check fails, and pipefail passes it through the filters below. Suites 1, 2, 3 and 12 start from a freshly rebuilt database
 # (test_constraints.sql writes rows directly, bypassing the procedures); suites 3-10 share one.
-# Load order: schema -> seed -> procedures -> triggers -> views -> roles.
+# Load order: schema -> seed -> procedures -> jobs -> triggers -> views -> roles.
 # Reloading procedures.sql or views.sql drops their routines / views and the grants on them,
 # so roles.sql must always run after them (fresh() does).
-# WARNING: drops and recreates the `campusflow` database, and creates then drops the
-# cf_* MySQL accounts (test_permissions.py) — run it on a development server only.
+# WARNING: drops and recreates the `campusflow` database, and replaces the cf_* MySQL accounts
+# (test_permissions.py), then creates them again with the passwords in .env — run it on a
+# development server only.
 #   bash sql/run_all_tests.sh
 # Connection settings come from app/config.py (environment or .env): CF_DB_HOST / CF_DB_PORT or
 # CF_DB_SOCKET (auto-detected on Linux and macOS), CF_SETUP_USER / CF_SETUP_PASSWORD. The mysql
@@ -21,15 +22,39 @@ if [ -z "${MYSQL:-}" ]; then
 fi
 export CF_TEST_ACCOUNTS=recreate
 
+# An incomplete set of account passwords would only stop the run at suite 9, after the old
+# accounts are gone. Check it before anything is changed; no password at all is fine.
+python3 - <<'PY'
+import os, sys
+sys.path.insert(0, '../app')
+import config
+from create_accounts import passwords_from_env
+config.load_dotenv()
+if any(k.startswith('CF_DB_PASSWORD_') and v for k, v in os.environ.items()):
+    passwords_from_env()
+PY
+
 # Call fresh on a line of its own: inside `fresh && cmd` Bash ignores set -e in the function,
 # so a failed load would go unnoticed and the tests would run on a half-built database.
 fresh() {
   $MYSQL < schema.sql
   $MYSQL < seed_minimal.sql
   $MYSQL campusflow < procedures.sql
+  $MYSQL campusflow < jobs.sql           # not events.sql: the tests call the jobs themselves
   $MYSQL campusflow < triggers.sql
   $MYSQL campusflow < views.sql
   $MYSQL campusflow < roles.sql
+}
+# test_permissions.py drops the cf_* accounts when it ends. Create them again from .env, so that
+# the simulator below and the web app can still log in. Nothing to do if .env has no passwords
+# (the simulator then uses the setup account); an incomplete set stops the run with a message.
+restore_accounts() {
+  if python3 -c "import os, sys; sys.path.insert(0, '../app'); import config; config.load_dotenv()
+sys.exit(not any(k.startswith('CF_DB_PASSWORD_') and v for k, v in os.environ.items()))"; then
+    python3 create_accounts.py
+  else
+    echo "no CF_DB_PASSWORD_* set: cf_* accounts not created"
+  fi
 }
 summary() { grep -E "^(FAIL|ERROR)|^[0-9]+ passed"; }
 
@@ -61,7 +86,10 @@ echo "== 8/12 owner sees only own data (test_owner_isolation.py)"
 python3 test_owner_isolation.py | summary
 
 echo "== 9/12 least privilege with the real accounts, login lookup (test_permissions.py)"
-python3 test_permissions.py | summary
+permissions=0
+python3 test_permissions.py | summary || permissions=$?
+restore_accounts                       # also when the suite failed
+[ "$permissions" -eq 0 ] || exit "$permissions"
 
 echo "== 10/12 pooled connections do not leak user / transaction (../app/test_connection_reuse.py)"
 python3 ../app/test_connection_reuse.py | summary
@@ -73,3 +101,6 @@ echo "== 12/12 gate simulator smoke run (../sim/gate_simulator.py)"
 fresh
 python3 ../sim/gate_simulator.py --vehicles 60 --guests 15 --requests 1500 --threads 8 \
   --seed 7 --ephemeral-keys | grep -E "gate calls|PASS|FAIL"
+
+echo "All suites passed. The database was rebuilt: before a demo, load sql/events.sql (alerts every"
+echo "minute) and run sql/seed_demo.py again."

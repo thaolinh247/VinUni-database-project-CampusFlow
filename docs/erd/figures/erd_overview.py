@@ -15,6 +15,12 @@ B = dict(person_types=('A', 0, 0, P), persons=('A', 1, 2, P), app_users=('A', 4,
          cards=('C', 1, 1, V), permits=('C', 2, 2, V), access_codes=('C', 3, 3, V), guest_passes=('C', 4, 4, U), blacklist=('C', 6, 6, U),
          parking_sessions=('D', 1, 5, S),
          access_policies=('E', 1, 1, G), gates=('E', 2, 2, G), gate_lanes=('E', 3, 3, G), gate_events=('E', 4, 4, S), alerts=('E', 5, 5, M))
+# entity names of the conceptual model (Table 3 of the report)
+NAME = {'person_types': 'PERSON_TYPE', 'persons': 'PERSON', 'app_users': 'APP_USER', 'audit_logs': 'AUDIT_LOG',
+        'vehicles': 'VEHICLE', 'vehicle_types': 'VEHICLE_TYPE', 'cards': 'CARD', 'permits': 'PERMIT',
+        'access_codes': 'ACCESS_CODE', 'guest_passes': 'GUEST_PASS', 'blacklist': 'BLACKLIST', 'parking_sessions': 'PARKING_SESSION',
+        'access_policies': 'ACCESS_POLICY', 'gates': 'GATE', 'gate_lanes': 'GATE_LANE', 'gate_events': 'GATE_EVENT',
+        'alerts': 'ALERT'}
 def rect(t):
     c, a, b, _ = B[t]; x0, x1 = X[c]
     if t == 'vehicle_types': x0, x1 = x0-5, x1+5
@@ -59,9 +65,9 @@ for ch, fk in Ve:
     rel(ch, fk, mu.Point(x, a), mu.Point(x, b))
 for t, (*_, col) in B.items():
     r = rect(t); pg.draw_rect(r, color=col, width=1, fill=rgb('E3E3E3') if t == 'parking_sessions' else (1, 1, 1), radius=min(.2, 4/min(r.width, r.height)))
-    ls = ['parking_', 'sessions'] if t == 'parking_sessions' else [t]
+    ls = ['PARKING_', 'SESSION'] if t == 'parking_sessions' else [NAME[t]]
     for i, s in enumerate(ls):
-        w = mu.get_text_length(s, 'hebo', 8.3); pg.insert_text((r.x0+(r.width-w)/2, (r.y0+r.y1)/2+3+(i-(len(ls)-1)/2)*10), s, fontname='xhebo', fontsize=8.3, color=col)
+        w = mu.get_text_length(s, 'hebo', 7.3); pg.insert_text((r.x0+(r.width-w)/2, (r.y0+r.y1)/2+3+(i-(len(ls)-1)/2)*10), s, fontname='xhebo', fontsize=7.3, color=col)
 doc.subset_fonts(); doc.save(f'{out}/erd_overview.pdf')
 shown = {(c, f) for c, f, *_ in H} | set(Ve)
 print(len(B), 'tables', len(shown), 'shown; omitted:', [f'{c}.{f}->{p}' for (c, f), p in FK.items() if (c, f) not in shown], len(FK))

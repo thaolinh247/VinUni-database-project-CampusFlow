@@ -1,5 +1,5 @@
 -- =====================================================================
--- CampusFlow — security triggers (ERD v3.2)
+-- CampusFlow — security triggers (ERD v3.3)
 -- Run after schema.sql, seed_minimal.sql and procedures.sql:
 --   mysql -u root campusflow < triggers.sql
 -- Then run roles.sql (grants). Safe to run again: it drops and recreates its triggers.

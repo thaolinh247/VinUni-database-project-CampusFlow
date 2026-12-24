@@ -1,8 +1,8 @@
 # CampusFlow — ERD v3.3 & relational schema (Dec 23)
 
 Source of truth: `sql/schema.sql`. The "Schema" section below is generated from the live database by `schema_doc.py`, so it matches the SQL exactly; regenerate it after every schema change.
-Tests on MySQL 8.4.2, 8.0.46 and 26.10.0: `test_constraints.sql` (run with `sql/run_tests.py`) — all 37 expected rejections fire on the intended constraint or trigger (checked by error number and name); `test_concurrency_db.py` — two threads racing on the same vehicle's entry and on the same EXIT code, exactly one wins in 20/20 rounds each. Procedures: `sql/procedures.sql` (section "Procedures" below); `test_procedures.py` (58 checks) and `test_concurrency_procs.py` (18 race scenarios) pass, see `docs/test_plan.md`.
-Diagrams: `docs/erd/campusflow_physical_erd.png` (physical ERD), `docs/erd/campusflow.dbml` (DBML source, for dbdiagram.io). 17 entities, 36 relationships. Policy choice: `policy_select.sql` (reference query, tested).
+Tests on MySQL 8.4.2 and 8.0.46: `test_constraints.sql` (run with `sql/run_tests.py`) — all 37 expected rejections fire on the intended constraint or trigger (checked by error number and name); `test_concurrency_db.py` — two threads racing on the same vehicle's entry and on the same EXIT code, exactly one wins in 20/20 rounds each. Procedures: `sql/procedures.sql` (section "Procedures" below); `test_procedures.py` (61 checks) and `test_concurrency_procs.py` (20 race scenarios) pass, see `docs/test_plan.md`.
+Diagrams: `docs/erd/campusflow_physical_erd.png` (physical ERD), `docs/erd/campusflow.dbml` (DBML source; the PNG is drawn from it by `docs/erd/figures/erd_physical.py`). 17 entities, 36 relationships. Policy choice: `policy_select.sql` (reference query, tested).
 
 ## Schema (generated; _pk_ = primary key, types without UNSIGNED, no NULL mark = NOT NULL)
 
@@ -105,7 +105,7 @@ Diagrams: `docs/erd/campusflow_physical_erd.png` (physical ERD), `docs/erd/campu
 Analysis details (candidate keys, FDs and normal form of every relation): design document, Section 4.
 
 - Generated columns (`open_flag`, `valid_flag`, `active_plate`, `accepted_session_id`, `dedupe_session_id`) are excluded: the DBMS computes them from the same tuple. Nullable UNIQUE columns are not candidate keys.
-- **Unconditional FDs** (determinant never NULL): 15 relations are in BCNF. `vehicles` (plate_hmac → plate_masked) and `access_codes` (created_at → expires_at, lifetime fixed at 1 hour) are in 2NF but not 3NF.
+- **Unconditional FDs** (determinant never NULL): 15 relations are in BCNF. `vehicles` (plate_hmac → plate_enc, plate_masked, vehicle_type_id: a sale copies them to the new row) and `access_codes` (created_at → expires_at, lifetime fixed at 1 hour) are in 2NF but not 3NF.
 - **Conditional dependencies on nullable references** are reported separately: for each non-null subset we check whether the determinant is unique there. `guest_pass_id`, `entry_code_id`, `exit_code_id` are UNIQUE in `parking_sessions`, so they cause no repetition; `permit_id → vehicle_id` does repeat (many sessions per permit), as do `session_id / code_id / guest_pass_id → vehicle_id` in `gate_events`.
 - The table below separates **redundant values** from **historical facts** (`applied_person_type_id` of a permit session) and **independent references** (`alerts.session_id` of an alert with no event). Assurance differs: composite FKs and CHECKs are enforced by the DBMS; snapshots are written by procedures; `plate_masked` is written by the application and not checked by the database.
 
@@ -117,7 +117,7 @@ Analysis details (candidate keys, FDs and normal form of every relation): design
 | `access_codes.used_at` | session that used it | records when the code was consumed and lets its availability (`valid_flag`) be decided locally, without querying parking_sessions (generated columns cannot read other tables) | procedure sets it in the same transaction as the session's code id; UNIQUE(entry/exit_code_id) |
 | `gate_events.vehicle_id` | session, code, pass | rejected events have no session; the plate is still logged | composite FKs + `ck_events_vehicle_known` |
 | `alerts.session_id` with `event_id` | event's session | OVERSTAY / EXPIRED_PASS have a session but no event; DUPLICATE_ENTRY etc. have both; dedupe needs session_id | composite FK (event_id, session_id) |
-| `vehicles.plate_masked` | plate_hmac (same plate on RETIRED rows) | the decryption key is outside the DB, so the DB cannot build the masked plate; guards need it without the key | written once by the app with the other plate columns |
+| `vehicles.plate_enc`, `plate_masked`, `vehicle_type_id` | plate_hmac (same plate on RETIRED rows) | the decryption key is outside the DB, so the DB cannot build the masked plate; guards need it without the key | written once by the app; `sp_transfer_vehicle` copies them unchanged |
 
 Removed because they were transitive dependencies with no such reason:
 - `parking_sessions.person_id` (card holder = entry_card_id → cards.person_id).
@@ -150,7 +150,7 @@ Implementation rules:
 - The vehicle row is always locked by PRIMARY KEY (`sp_lock_vehicle_by_plate` looks the plate up without a lock, locks the row, re-checks it is still ACTIVE). Locking through the `active_plate` index deadlocked with `sp_transfer_vehicle` (found by test C11).
 - Idempotency: a known request_id returns the stored result; two identical request_ids at the same instant → the loser catches the duplicate key on `gate_events.request_id` and returns the winner's result.
 - Entry check order: lane direction → gate / lane ACTIVE → blacklist → vehicle known → no open session → credential → owner ACTIVE → permit (or guest pass) → policy. Exit: lane direction → gate / lane ACTIVE → vehicle known → open session → credential (REVOKED / SUSPENDED rejected, validity windows not checked).
-- Card and code both presented → the card is used.
+- Card and code both presented (entry and exit) → the card alone decides and the code is ignored, by design: a refused card is not rescued by a valid code, and the event is logged with the card's result and no code_id. The ignored code is not marked used; if the request is accepted, the vehicle's valid code of that type is revoked as in any session change (see below).
 - An unusable code (UNKNOWN_CODE, CODE_MISMATCH, CODE_WRONG_TYPE, CODE_USED, CODE_REVOKED, CODE_EXPIRED) is rejected and logged. There is no lock-out: the token has 128 random bits, and a lock-out would let anyone at the gate disable another driver's valid code (test R9).
 - Alerts: DUPLICATE_ENTRY and EXPIRED_PASS once per session; BLACKLIST_HIT once per plate while unresolved; EXIT_WITHOUT_SESSION on every exit scan with no open session; MANUAL_OVERRIDE for each accepted override (a refused override is only logged).
 
@@ -172,6 +172,7 @@ Implementation rules:
 - `sp_revoke_access_code` and code creation: the caller must be the vehicle's owner.
 - persons.person_type_id is not VISITOR/DELIVERY; guest_passes.person_type_id is VISITOR or DELIVERY.
 - Guest passes only for vehicles with no owner (checked at issue time; a guest vehicle that later gets an owner keeps its old passes as history).
+- One usable guest pass per vehicle, and the latest issue wins: a new pass revokes any unused ACTIVE pass of the vehicle, even one another guard has just issued, and its visitor type and valid_until apply (tests R6c, C16). Both calls succeed and the first guard is not notified; the replaced pass stays as a REVOKED row with its `issued_by`. The rule lets a guard correct a pass by issuing it again. A vehicle on campus cannot get a new pass, so a pass in use is never replaced.
 - Giving an owner to an ownerless vehicle revokes all its ACTIVE guest passes in the same transaction. Entry with a guest pass also checks vehicles.owner_person_id IS NULL (defence in depth), so an old pass can never bypass the registered-vehicle rules.
 - What is checked on entry and on exit (decision §9.10). Times are compared with NOW(3) on every scan; the scheduled revoke-expired-codes event is cleanup only: an expired code is rejected with CODE_EXPIRED whether or not the event has revoked it.
 
