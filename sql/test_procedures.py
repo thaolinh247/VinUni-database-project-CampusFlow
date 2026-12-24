@@ -1,4 +1,4 @@
-"""Procedure-level tests for CampusFlow (docs/test_plan.md: P1-P8, R1-R26, Q1-Q2, T4-T6,
+"""Procedure-level tests for CampusFlow (docs/test_plan.md: P1-P8, R1-R26, Q1-Q2, T1-T6,
 plus extra checks for the procedures' own refusals).
 
 Every gate call goes through sp_entry / sp_exit / sp_guard_override_*, the same way the
@@ -7,7 +7,7 @@ request_id, with the expected result and reject_reason.
 
 Run on a fresh database:
   mysql -u root < schema.sql && mysql -u root < seed_minimal.sql
-  mysql -u root campusflow < procedures.sql
+  mysql -u root campusflow < procedures.sql && mysql -u root campusflow < jobs.sql
   mysql -u root campusflow < views.sql          (R32 reads sp_owner_codes)
   python3 test_procedures.py
 """
@@ -707,7 +707,8 @@ def _(c):
     gate(c, entry, MAIN_IN, r.plate, card=r.card, want='ACCEPTED')
     code_id, tok = new_code(c, r, 'EXIT')
     set_now(c, '2026-12-21 11:05:00')
-    ex(c, "UPDATE access_codes SET revoked_at = NOW(3) WHERE code_id=%s", (code_id,))   # what the event will do
+    call(c, 'sp_job_revoke_expired_codes')                   # the cleanup event
+    check(code_row(c, code_id)['revoked'] is not None, 'the job revoked the expired code')
     gate(c, exit_, MAIN_OUT, r.plate, code=tok, want='REJECTED', reason='CODE_EXPIRED')
     eq(owner_code_state(c, r, code_id), 'EXPIRED', 'owner sees the code the event revoked')
 
@@ -731,6 +732,61 @@ def _(c):
     eq(q1(c, history, (b,)), 0, 'Q1 owner sees none of the guest sessions')
     eq(q(c, "SELECT applied_person_type_id FROM parking_sessions WHERE vehicle_id=%s ORDER BY session_id", (vid,)),
        [(VISITOR,), (DELIVERY,)], 'Q2 snapshot types kept')
+
+
+@test('T1 dwell limit changed while a delivery is on campus: the old session keeps its 30 minutes')
+def _(c):
+    g, first, second = guard(c), H(uid('plate')), H(uid('plate'))
+    guest_pass(c, g, first, ptype=DELIVERY); guest_pass(c, g, second, ptype=DELIVERY)
+    _, _, old, _ = gate(c, entry, MAIN_IN, first, want='ACCEPTED')                    # 10:00, limit 30
+    p3 = session_row(c, old)['policy']
+    try:                                                     # a used policy is frozen ...
+        ex(c, "UPDATE access_policies SET max_dwell_minutes = 60 WHERE policy_id = %s", (p3,))
+        raise Fail('a policy already used was edited')
+    except mysql.connector.Error as e:
+        c.rollback(); check('used by sessions' in e.msg, e.msg)
+    ex(c, "UPDATE access_policies SET status = 'INACTIVE' WHERE policy_id = %s", (p3,))  # ... so replace it
+    new = ex(c, "INSERT INTO access_policies (person_type_id, action, priority, max_dwell_minutes) "
+                "VALUES (%s,'ALLOW',10,60)", (DELIVERY,))
+    try:
+        _, _, late, _ = gate(c, entry, MAIN_IN, second, want='ACCEPTED')              # 10:00, limit 60
+        for t, want in (('10:30:00', (0, 0)), ('10:40:00', (1, 0)), ('11:00:01', (1, 1))):
+            set_now(c, '2026-12-21 ' + t)
+            call(c, 'sp_job_session_alerts')
+            eq((alerts(c, 'OVERSTAY', session=old), alerts(c, 'OVERSTAY', session=late)), want, f'OVERSTAY at {t}')
+    finally:
+        ex(c, "UPDATE access_policies SET status = 'INACTIVE' WHERE policy_id = %s", (new,))
+        ex(c, "UPDATE access_policies SET status = 'ACTIVE' WHERE policy_id = %s", (p3,))
+
+
+@test('T2 the job runs again, also after the alert is resolved: still one OVERSTAY per session')
+def _(c):
+    g, plate = guard(c), H(uid('plate'))
+    guest_pass(c, g, plate, ptype=DELIVERY)
+    _, _, sid, _ = gate(c, entry, MAIN_IN, plate, want='ACCEPTED')
+    set_now(c, '2026-12-21 10:31:00')
+    call(c, 'sp_job_session_alerts'); call(c, 'sp_job_session_alerts')
+    eq(alerts(c, 'OVERSTAY', session=sid), 1, 'two runs')
+    call(c, 'sp_resolve_alert', g, q1(c, "SELECT alert_id FROM alerts WHERE session_id = %s", (sid,)))
+    set_now(c, '2026-12-21 10:32:00')
+    call(c, 'sp_job_session_alerts')
+    eq((alerts(c, 'OVERSTAY', session=sid), alerts(c, 'OVERSTAY', session=sid, unresolved=True)), (1, 0),
+       'resolved, then a third run')
+
+
+@test('T3 pass expires on campus: one EXPIRED_PASS from the job, the exit is accepted and adds none')
+def _(c):
+    g, plate = guard(c), H(uid('plate'))
+    guest_pass(c, g, plate, valid_until='2026-12-21 12:00:00')
+    _, _, sid, _ = gate(c, entry, MAIN_IN, plate, want='ACCEPTED')
+    for t, want in (('11:59:59', 0), ('12:00:00', 1)):
+        set_now(c, '2026-12-21 ' + t)
+        call(c, 'sp_job_session_alerts')
+        eq(alerts(c, 'EXPIRED_PASS', session=sid), want, f'EXPIRED_PASS at {t}')
+    set_now(c, '2026-12-21 12:05:00')
+    gate(c, exit_, MAIN_OUT, plate, want='ACCEPTED')
+    call(c, 'sp_job_session_alerts')
+    eq(alerts(c, 'EXPIRED_PASS', session=sid), 1, 'still one after the exit')
 
 
 @test('T4 policy window crossing midnight at the side gate (22:00-06:00)')

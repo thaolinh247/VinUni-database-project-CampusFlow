@@ -20,9 +20,9 @@ Dec 20-22 (branch `feature/security-testing`), what changed, and what is still o
 | Roles and grants | `sql/roles.sql`, `sql/create_accounts.py` | **new**; five least-privilege roles and login accounts |
 | Application layer | `app/config.py`, `app/crypto.py`, `app/db.py` | **new**; connection settings, HMAC / AES-GCM, pooled connections per role |
 | Gate simulator | `sim/gate_simulator.py` | **new**; multi-threaded gate traffic through the real procedures |
-| Tests | `sql/run_all_tests.sh` (12 suites) | 238 automated checks + a simulator run, all passing on MySQL 8.4.2 and 8.0.46 |
+| Tests | `sql/run_all_tests.sh` (12 suites) | 243 automated checks + a simulator run, all passing on MySQL 8.4.2 and 8.0.46 |
 | Web app (Flask) | — | not started; `app/db.py` and `app/crypto.py` are ready for it |
-| Scheduled events (FR13) | — | not started, no owner yet |
+| Scheduled events (FR13) | `sql/jobs.sql`, `sql/events.sql` | done; OVERSTAY and EXPIRED_PASS alerts, cleanup of expired codes, every minute (T1–T3, C12, R32) |
 | Indexes / benchmark | — | not started; the simulator can generate 10k / 100k gate events |
 
 ---
@@ -141,12 +141,16 @@ python3 app/config.py                 # shows which server / socket will be used
 mysql -u root -p < sql/schema.sql
 mysql -u root -p < sql/seed_minimal.sql
 mysql -u root -p campusflow < sql/procedures.sql
+mysql -u root -p campusflow < sql/jobs.sql
 mysql -u root -p campusflow < sql/triggers.sql
 mysql -u root -p campusflow < sql/views.sql
 mysql -u root -p campusflow < sql/roles.sql     # always last; re-run after reloading procedures / views
 python3 sql/create_accounts.py
+mysql -u root -p campusflow < sql/events.sql    # the every-minute schedule; not needed for the tests
 
 bash sql/run_all_tests.sh             # dev server only: rebuilds campusflow, replaces cf_* accounts, restores them from .env
+mysql -u root -p campusflow < sql/events.sql    # again: the tests rebuild the database without events
+python3 sql/seed_demo.py              # optional demo data, also lost in the rebuild
 python3 sim/gate_simulator.py --vehicles 200 --guests 40 --requests 10000 --threads 8
 ```
 
@@ -173,7 +177,6 @@ The MySQL server must run in campus time: `time_zone = '+07:00'`.
 
 | Item | Status |
 |---|---|
-| Scheduled events (FR13: revoke expired codes, OVERSTAY, EXPIRED_PASS) | no owner; system actor ready for them. Lock order vehicle → session → code / pass and re-check after locking; use the same overstay rule as the views (`NOW(3) > entry_time + INTERVAL limit MINUTE`). Revoke expired codes with `revoked_at` >= `expires_at`, so the gate keeps reporting CODE_EXPIRED (R32) |
 | Procedure definer | still `root`; a locked `cf_definer` account would be tighter (accepted risk for now) |
 | Analyst view names | to confirm with the reports owner |
 | Separate gate account (`cf_gate`) | not split; the simulator and guard web share `cf_guard` |
