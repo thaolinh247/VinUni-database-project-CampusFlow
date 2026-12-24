@@ -49,7 +49,7 @@ The campus already uses license plate recognition (LPR) cameras. This project do
 
 **Entity management (web)**
 
-- FR10. Create, search (with filtering and sorting) and update persons, vehicles, access policies, permits, gates, lanes and blacklist entries. Records with history are deactivated, retired or revoked instead of deleted; only unused policies and bans that have not started can be deleted. All queries use parameterized SQL.
+- FR10. Create and search (with filtering and sorting) persons, vehicles, access policies, permits, gates, lanes and blacklist entries, and update them where the business rules allow. A vehicle changes only when a guest vehicle is given an owner or when it is sold, and it is retired only through a sale. Records with history are deactivated, retired or revoked instead of deleted; only unused policies and bans that have not started can be deleted. All queries use parameterized SQL.
 - FR11. Let owners view their vehicle's entry/exit history and manage their access codes.
 
 **Monitoring and analytics**

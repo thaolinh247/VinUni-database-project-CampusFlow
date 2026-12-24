@@ -75,7 +75,7 @@ The system serves four user roles: guards, vehicle owners, administrators and an
 \midrule
 Gate operations & Identify a vehicle by its plate and accept the owner's card, a valid access code or a temporary pass (FR1); validate against the blacklist, permit or pass validity and access policies, including time windows that cross midnight (FR2); reject a duplicate entry and raise an alert (FR3); allow exit through any active gate (FR4); audited manual override by guards (FR5); idempotent retries (FR6) \\
 Codes and passes & Owners issue entry and exit codes (FR7); at most one outstanding code per vehicle, single-use and with short expiry (FR8); guards issue temporary passes (FR9) \\
-Management & Create, search, update and deactivate or retire people, vehicles, policies, permits, gates and blacklist entries; records with history are not deleted (FR10); owners view vehicle history and manage codes (FR11) \\
+Management & Create and search people, vehicles, policies, permits, gates and blacklist entries; update or deactivate them where the rules of Section~\ref{sec:rules} allow; a vehicle is retired only through a sale; records with history are not deleted (FR10); owners view vehicle history and manage codes (FR11) \\
 Monitoring, analytics & Vehicles on campus (FR12); overstay and expired-pass alerts, once per session (FR13); periodic statistics (FR14); peak hours, dwell time, cross-gate exits, delivery traffic (FR15) \\
 Authentication & Role-based login (FR16) \\
 \bottomrule
@@ -89,9 +89,9 @@ Authentication & Role-based login (FR16) \\
 \tightlist
 \item \textbf{Consistency.} The invariants of Section~\ref{sec:invariants} hold even when several gates act at the same instant.
 \item \textbf{Concurrency.} Different vehicles are processed in parallel; requests for the same vehicle are handled one after another (Section~\ref{sec:concurrency}).
-\item \textbf{Security.} Each role has only the privileges it needs, and raw licence plates, card identifiers, access codes and passwords never reach the database (Section~\ref{sec:security}).
-\item \textbf{Auditability.} Every well-formed gate request and every administrative change is recorded in an append-only log (Section~\ref{sec:audit}).
-\item \textbf{Performance.} Indexes are to be chosen from the query workload and justified by execution plans before and after, at 10,000 and 100,000 gate events. This work is pending (Section~\ref{sec:tasks}).
+\item \textbf{Security.} Each role has only the privileges it needs, and full licence plates, raw card identifiers, access codes and passwords never reach the database; a partly masked plate is stored for display (Section~\ref{sec:security}).
+\item \textbf{Auditability.} Every gate request that is processed is logged once, and administrative changes to reference data, vehicles and permits are recorded; both logs are append-only (Section~\ref{sec:audit}).
+\item \textbf{Performance.} Gate lookups and reports are supported by indexes chosen from the workload. Each index is justified by comparing rows examined and execution time before and after, at 10,000 and 100,000 gate events (pending, Section~\ref{sec:tasks}).
 \item \textbf{Scalability.} A new gate or lane is added as data, without a schema change.
 \item \textbf{Reproducibility.} The whole database can be rebuilt from the scripts and seed data in the repository.
 \end{itemize}
@@ -105,7 +105,7 @@ The following invariants must hold at all times, including under concurrent requ
 \item \textbf{I1.} A vehicle has at most one open parking session.
 \item \textbf{I2.} Every session is authorized by exactly one permit or exactly one guest pass.
 \item \textbf{I3.} A vehicle has at most one outstanding (unused and unrevoked) access code. Each code and each guest pass is consumed at most once.
-\item \textbf{I4.} Every credential recorded on a session belongs to that session's vehicle.
+\item \textbf{I4.} Every permit, code and guest pass recorded on a session belongs to that session's vehicle; an entry card belongs to the vehicle's owner.
 \item \textbf{I5.} A gate request with a given identifier is processed at most once.
 \item \textbf{I6.} Gate and audit logs are append-only.
 \item \textbf{I7.} An EXIT code can close only the session that was open when the code was issued.
@@ -121,7 +121,7 @@ The following invariants must hold at all times, including under concurrent requ
 \item \textbf{Inactive owners.} When a person is deactivated, their vehicles cannot enter by card, code or guard override; a vehicle already on campus can leave only with a valid EXIT code issued earlier, provided that the session's permit is still ACTIVE, or through an audited guard override, because an inactive owner can no longer create a code. Disabling only the web account does not affect permits or codes already issued.
 \item \textbf{Guest passes.} A pass is issued only to a vehicle without a registered owner and covers one entry and the corresponding exit.
 \item \textbf{Lanes.} Each gate consists of one-way lanes with one camera each, so a request in the wrong direction can be detected.
-\item \textbf{Bans.} A ban applies to a licence plate, across all current and retired records of that plate, so it survives a sale. It blocks entry, including by guard override, but not exit. Banning individual drivers is out of scope. A ban can only be shortened, never to a time in the past, and is deleted only if it has not yet started, so past rejections stay explainable.
+\item \textbf{Bans.} A ban is recorded against a vehicle record but checked by plate, across all current and retired records of that plate. While it is in force, the plate cannot enter, even by guard override, and cannot be registered, assigned to an owner, sold or given a guest pass; exit is not blocked. A plate with no vehicle record cannot be banned. Banning individual drivers is out of scope. A ban can only be shortened, never to a time in the past, and is deleted only if it has not yet started, so past rejections stay explainable.
 \item \textbf{Exceptional exits.} A guard may let a known vehicle out although it has no open session, for example after a missed entry. The event is recorded as accepted, with a MANUAL\_OVERRIDE alert and no session; no fictitious session is created, so dwell-time and cross-gate reports are unaffected.
 \item \textbf{Overstay.} A session overstays as soon as its duration exceeds the limit recorded at entry, without rounding to minutes.
 \item \textbf{Statuses.} Status attributes store only facts that cannot be derived; expiry, for example, is computed from validity intervals.
@@ -130,7 +130,7 @@ The following invariants must hold at all times, including under concurrent requ
 Entry checks whether a vehicle may come in; exit checks the presented credential and that the authorization used at entry has not been suspended or revoked. It does not identify a delegated driver, and it ignores the validity intervals of permits and passes, so an expired permit or pass never traps a vehicle on campus (Table~\ref{tab:checks}). A permit that expires at midnight, for example, does not prevent an exit at 00:10, whereas a suspended permit does.
 
 \begin{table}[htbp]\centering\small
-\caption{Checks at entry and exit. A guard override replaces the credential check at entry, and every check except lane, gate and vehicle at exit.}\label{tab:checks}
+\caption{Checks at entry and exit. A guard override at entry replaces only the card or code: the vehicle must still be registered, with an active owner and a valid permit, and the lane, gate, ban, open-session and policy checks still apply. At exit it replaces every check except lane, gate and vehicle.}\label{tab:checks}
 \begin{tabular}{@{}>{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.34}}>{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.26}}>{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.40}}@{}}
 \toprule
 \textbf{Condition} & \textbf{Entry} & \textbf{Exit} \\
@@ -151,10 +151,24 @@ Access policy & Checked & Not checked \\
 
 \begin{itemize}
 \tightlist
-\item \textbf{Guest vehicles.} A guest pass is recognised by the licence plate alone, at entry and at exit, so the database cannot tell whether the driver who leaves is the visitor who arrived. Until a pass carries its own code, the guard at the exit must compare the visitor with the pass.
-\item \textbf{Missed exits.} If a vehicle leaves without being recorded, its session stays open and its next entry is rejected as a duplicate. A guard closes the old session with an exit override, so its recorded dwell time is too long and should be left out of dwell-time reports.
+\item \textbf{Guest vehicles.} A guest pass is recognised by the licence plate alone, at entry and at exit, so the database cannot tell whether the driver who leaves is the visitor who arrived. Until a pass carries its own code, every guest exit must be staffed, and the guard must compare the visitor with the pass.
+\item \textbf{Missed exits.} If a vehicle leaves without being recorded, its next entry is rejected as a duplicate. The guard closes the old session with an exit override on an OUT lane, then submits the entry again under a new request id. The recorded exit time and gate are those of the override, not of the real departure. The analyst views do not mark such sessions, so dwell-time and cross-gate figures include them.
+\item \textbf{Registered vehicles without a valid permit.} Such a vehicle cannot enter by card, code or override, and cannot receive a guest pass because it has an owner. An administrator must first issue or reactivate a permit. If the owner is inactive, the person must also be reactivated, or the vehicle sold to another registered person.
 \item \textbf{Expired permits.} If a permit expires while the vehicle is on campus, the owner's card still opens the exit, but the owner cannot create a new EXIT code for another driver. That driver needs a guard override.
 \item \textbf{Leaving the system.} A registered vehicle is retired only by a sale to another registered person. A sale outside the university, or the departure of the owner, has no procedure yet.
+\item \textbf{Corrections.} No procedure corrects the plate or type of a vehicle that was entered wrongly.
+\end{itemize}
+
+The design also rests on the following operating assumptions:
+
+\begin{itemize}
+\tightlist
+\item \textbf{Time zone.} The server runs at UTC+07:00. Policy windows use server time, so on a UTC server a 22:00--06:00 closure would apply from 05:00 to 13:00 campus time.
+\item \textbf{Availability.} All gates depend on one database. If it is unreachable, no request can be decided and guards follow a manual procedure outside this system.
+\item \textbf{Plates.} Every vehicle has a plate in the supported Vietnamese format; vehicles without one are not covered. If the camera cannot read a plate, the guard types it; without a plate even an override is rejected.
+\item \textbf{Cards.} A card identifies the owner, not one vehicle, so the same card can admit several of the owner's vehicles. If a card and a code are both sent, only the card is checked.
+\item \textbf{Guest passes.} A new pass revokes the vehicle's earlier unused one.
+\item \textbf{Policy values.} Gate names, closing hours and the 30-minute delivery limit are assumed, not yet confirmed by campus security.
 \end{itemize}
 
 \subsection{Access policy resolution}\label{sec:policy}
@@ -169,7 +183,7 @@ An access policy gives an action (ALLOW or DENY) for a person type, a vehicle ty
 \item the lowest \texttt{policy\_id}, which makes the result deterministic.
 \end{enumerate}
 
-If no policy matches, entry is allowed without a time limit. DENY precedes specificity so that a general closure cannot be bypassed by a narrower ALLOW written earlier for another purpose. If ``students may use the side gate'' and ``the side gate is closed'' have the same priority, students are refused; an intended exception must be given a higher priority explicitly.
+If no policy matches, entry is allowed without a time limit. The default is ALLOW because the vehicle has already been authorized by a permit or pass; policies only restrict it. Time windows do not count towards specificity. Between two otherwise equal ALLOW policies the older one wins, so a replacement takes effect only after the old one is deactivated, or if the replacement has a higher priority. DENY precedes specificity so that a general closure cannot be bypassed by a narrower ALLOW written earlier for another purpose. If ``students may use the side gate'' and ``the side gate is closed'' have the same priority, students are refused; an intended exception must be given a higher priority explicitly.
 
 \section{Entity-Relationship Design}
 
@@ -201,7 +215,7 @@ Monitoring & ALERT, AUDIT\_LOG \\
 
 A person owns zero or more vehicles, and a vehicle has at most one owner; vehicles admitted on a guest pass have none. A vehicle may have several non-revoked permits, provided their validity intervals do not overlap, so at most one is in force at any instant. A session enters through exactly one lane and leaves through at most one, which may belong to a different gate. A gate event always refers to a lane and, when the request can be identified, to the vehicle, session and credential involved. An alert originates from a session, from an event, or from both.
 
-Crow's foot notation cannot express some rules: the choice between permit and guest pass (I2), at most one open session and one outstanding code per vehicle (I1, I3), and the fixed owner of a registered vehicle. Table~\ref{tab:invariants} shows how these are enforced.
+Crow's foot notation cannot express some rules: the choice between permit and guest pass (I2), at most one open session and one outstanding code per vehicle (I1, I3), and the ownership rule of Section~\ref{sec:rules}. Section~\ref{sec:enforce} shows how these are enforced.
 
 \subsection{Design rationale}
 
@@ -212,7 +226,7 @@ Crow's foot notation cannot express some rules: the choice between permit and gu
 \item \textbf{Lanes are separate from gates.} The gate of a session is obtained through its lane and is not stored redundantly.
 \item \textbf{Snapshots at entry.} A session records the person type and the maximum dwell time in force when it began, so later changes do not alter past statistics or overstay decisions.
 \item \textbf{Request logging.} Every well-formed gate request is recorded once, including a rejected one, and each rejection carries a reason from a fixed vocabulary. A request with an unknown lane raises an error and is not logged, because an event must refer to a lane. Section~\ref{sec:idem} covers reused identifiers.
-\item \textbf{Alerts.} An alert type is raised at most once per session, except MANUAL\_OVERRIDE: a session can have an override at entry and another at exit.
+\item \textbf{Alerts.} DUPLICATE\_ENTRY, OVERSTAY and EXPIRED\_PASS are raised at most once per session, even after being resolved. BLACKLIST\_HIT is raised only if the plate has no unresolved one. EXIT\_WITHOUT\_SESSION is raised for every such scan, and MANUAL\_OVERRIDE for every accepted override.
 \end{itemize}
 
 \section{Relational Schema and Normalization}\label{sec:schema}
@@ -286,7 +300,7 @@ Table~\ref{tab:keys} gives the candidate keys of each relation, the non-trivial 
 
 \textbf{2NF.} Only two relations have composite candidate keys. In \texttt{app\_\allowbreak{}users}, \texttt{password\_\allowbreak{}hash} and \texttt{is\_\allowbreak{}active} describe one account and depend on both \texttt{person\_\allowbreak{}id} and \texttt{role}: a person holds several accounts, and a role is shared by many people. In \texttt{gate\_\allowbreak{}lanes}, \texttt{direction} and \texttt{status} depend on both \texttt{gate\_\allowbreak{}id} and \texttt{lane\_\allowbreak{}name}: lane names such as ``Lane 1'' repeat across gates, and a gate has several lanes. Elsewhere a partial dependency is impossible, so all 17 relations are in 2NF.
 
-\textbf{3NF and BCNF.} Under the unconditional FDs of Table~\ref{tab:keys}, fifteen relations are in BCNF. This does not mean that they are free of redundancy: \texttt{parking\_\allowbreak{}sessions}, \texttt{gate\_\allowbreak{}events} and \texttt{alerts} repeat values within the subsets of Table~\ref{tab:cond}. Two relations are in 2NF but not in 3NF, because a non-key attribute determines others. In \texttt{vehicles}, a sale copies the encrypted plate, the masked plate and the vehicle type from the retired row to the new one, so all rows of one plate agree on them. A separate relation for plates, with key \texttt{plate\_\allowbreak{}hmac}, would remove this repetition, at the cost of one more join and lock at the gate; it was not adopted, because a plate repeats only when a vehicle is sold. In \texttt{access\_\allowbreak{}codes}, the lifetime is fixed at one hour. Both are kept deliberately (Table~\ref{tab:redundant}).
+\textbf{3NF and BCNF.} Under the unconditional FDs of Table~\ref{tab:keys}, fifteen relations are in BCNF. This does not mean that they are free of redundancy: \texttt{parking\_\allowbreak{}sessions}, \texttt{gate\_\allowbreak{}events} and \texttt{alerts} repeat values within the subsets of Table~\ref{tab:cond}. Two relations are in 2NF but not in 3NF, because a non-key attribute determines others. In \texttt{vehicles}, a sale copies the encrypted plate, the masked plate and the vehicle type from the retired row to the new one, so all rows of one plate agree on them. This holds only because a sale copies the ciphertext; re-encryption must update all rows of a plate together. A separate relation for plates, with key \texttt{plate\_\allowbreak{}hmac}, would remove this repetition, at the cost of one more join and lock at the gate; it was not adopted, because a plate repeats only when a vehicle is sold. In \texttt{access\_\allowbreak{}codes}, the lifetime is fixed at one hour. Both are kept deliberately (Table~\ref{tab:redundant}).
 
 \begin{table}[htbp]\centering\small
 \caption{Conditional dependencies on nullable references.}\label{tab:cond}
@@ -305,7 +319,7 @@ Table~\ref{tab:keys} gives the candidate keys of each relation, the non-trivial 
 \end{table}
 
 
-\textbf{Dependencies removed.} Four attributes in earlier versions of the schema were transitively dependent on the key and were removed: \texttt{permits.\allowbreak{}person\_\allowbreak{}id} and \texttt{access\_\allowbreak{}codes.\allowbreak{}issued\_\allowbreak{}by\_\allowbreak{}person\_\allowbreak{}id} (both obtained through \texttt{vehicles}), \texttt{parking\_\allowbreak{}sessions.\allowbreak{}person\_\allowbreak{}id} (through \texttt{cards}) and \texttt{parking\_\allowbreak{}sessions.\allowbreak{}entry\_\allowbreak{}gate\_\allowbreak{}id} (through \texttt{gate\_\allowbreak{}lanes}). The first two removals rely on the rule that the owner of a vehicle row, once assigned, never changes (trigger \texttt{trg\_\allowbreak{}vehicles\_\allowbreak{}owner\_\allowbreak{}fixed}), so the permit holder and code issuer can be obtained by a join without losing history.
+\textbf{Dependencies removed.} Four attributes in earlier versions of the schema were transitively dependent on the key and were removed: \texttt{permits.\allowbreak{}person\_\allowbreak{}id} and \texttt{access\_\allowbreak{}codes.\allowbreak{}issued\_\allowbreak{}by\_\allowbreak{}person\_\allowbreak{}id} (both obtained through \texttt{vehicles}), \texttt{parking\_\allowbreak{}sessions.\allowbreak{}person\_\allowbreak{}id} (through \texttt{cards}) and \texttt{parking\_\allowbreak{}sessions.\allowbreak{}entry\_\allowbreak{}gate\_\allowbreak{}id} (through \texttt{gate\_\allowbreak{}lanes}). The first two removals rely on the ownership rule of Section~\ref{sec:rules}, so the permit holder and code issuer can be obtained by a join without losing history.
 
 \subsection{Redundant values, historical facts and independent references}\label{sec:redundant}
 
@@ -339,7 +353,7 @@ Table~\ref{tab:redundant} lists every attribute that is determined by something 
 
 The schema targets MySQL 8.4 LTS with the InnoDB storage engine. Version 8.0.18 or later is required for enforced check constraints and EXPLAIN ANALYZE. Surrogate keys are auto-incremented, with 64-bit keys for the high-volume relations (sessions, gate events, alerts and audit records). Timestamps that are compared with one another have millisecond precision. Two events can still share a timestamp, so no rule relies on timestamps alone to tell events apart.
 
-\subsection{Declarative enforcement of invariants}
+\subsection{Declarative enforcement of invariants}\label{sec:enforce}
 
 Each ``at most one'' invariant is a unique key over a stored generated column. The column~\cite{mysql-generated} is a constant while the tuple is in the constrained state and NULL otherwise. Because a unique index admits any number of NULL values~\cite{mysql-create-index}, the key restricts only tuples in that state (Table~\ref{tab:invariants}).
 
@@ -361,39 +375,25 @@ I7: EXIT code bound to its session & Closing a session revokes the vehicle's out
 \end{table}
 
 
-Rules that span several tuples or relations are enforced by triggers. These prevent a change of a registered vehicle's owner, forbid permits and codes for ownerless vehicles, prevent overlapping non-revoked permits for one vehicle, and freeze any access policy already applied to a session.
+Rules that span several tuples or relations are enforced by triggers. These prevent a change of a registered vehicle's owner (\texttt{trg\_\allowbreak{}vehicles\_\allowbreak{}owner\_\allowbreak{}fixed}), forbid permits and codes for ownerless vehicles, and prevent overlapping non-revoked permits for one vehicle. Once a session has used a policy, a trigger also keeps its rule fixed; the policy can only be activated or deactivated.
 
 Listing~\ref{lst:ddl} shows the approach in the session relation. Appendix~\ref{sec:ddl} lists the CREATE TABLE statements of all 17 relations.
 
 \begin{lstlisting}[caption={Definition of the \texttt{parking\_sessions} relation (excerpt).},label={lst:ddl},float=htbp]
 CREATE TABLE parking_sessions (
-  session_id    BIGINT UNSIGNED   NOT NULL AUTO_INCREMENT,
-  vehicle_id    INT UNSIGNED      NOT NULL,
-  permit_id     INT UNSIGNED      NULL,
-  guest_pass_id INT UNSIGNED      NULL,
-  entry_lane_id SMALLINT UNSIGNED NOT NULL,
-  exit_lane_id  SMALLINT UNSIGNED NULL,
-  entry_time    DATETIME(3)       NOT NULL,
-  exit_time     DATETIME(3)       NULL,
-  open_flag     TINYINT GENERATED ALWAYS AS
-                  (IF(exit_time IS NULL, 1, NULL)) STORED,
-  -- credential, policy and snapshot columns omitted
-  PRIMARY KEY (session_id),
+  -- keys, credential, lane, policy and time columns omitted
+  open_flag TINYINT GENERATED ALWAYS AS
+              (IF(exit_time IS NULL, 1, NULL)) STORED,
   UNIQUE KEY uq_sessions_one_open (vehicle_id, open_flag),
-  UNIQUE KEY uq_sessions_guest_pass (guest_pass_id),
-  CONSTRAINT fk_sessions_permit FOREIGN KEY (permit_id, vehicle_id)
-    REFERENCES permits (permit_id, vehicle_id),
   CONSTRAINT ck_sessions_one_authorization
-    CHECK ((permit_id IS NULL) <> (guest_pass_id IS NULL)),
-  CONSTRAINT ck_sessions_times
-    CHECK (exit_time IS NULL OR exit_time >= entry_time)
+    CHECK ((permit_id IS NULL) <> (guest_pass_id IS NULL))
 ) ENGINE=InnoDB;
 \end{lstlisting}
 
 
 \subsection{Transaction logic and concurrency control}\label{sec:concurrency}
 
-Gate operations and multi-table transactions use the stored procedures in Table~\ref{tab:procs}. Three further procedures are internal and granted to no role. Administrators write a few single tables directly, such as gates and policies, within column-level privileges, integrity rules and audit triggers. When a gate procedure refuses a scan, it raises no error: it logs the request as rejected, with a reason code, and returns. The other procedures raise an error when they refuse, and change nothing.
+Gate operations and multi-table transactions use the stored procedures in Table~\ref{tab:procs}. Five further procedures are internal and granted to no role: three are shared steps of the gate and vehicle procedures, and two are jobs that scheduled events run every minute. One job raises OVERSTAY and EXPIRED\_PASS alerts for open sessions; the other revokes expired codes. Administrators write a few single tables directly, such as gates and policies, within column-level privileges, integrity rules and audit triggers. When a gate procedure refuses a scan, it raises no error: it logs the request as rejected, with a reason code, and returns. The other procedures raise an error when they refuse, and change nothing.
 
 \begin{table}[htbp]\centering\small
 \caption{Stored procedures granted to application roles.}\label{tab:procs}
@@ -422,17 +422,17 @@ Login & \texttt{sp\_\allowbreak{}auth\_\allowbreak{}lookup} & Return the passwor
 
 \textbf{Time of a request.} A procedure reads \texttt{NOW(3)} once, before it waits for the vehicle lock, and uses this request time for every validity check and for the event log. Later statements must not call \texttt{NOW(3)} again, because its value advances from statement to statement inside a procedure. Validity is therefore judged at the moment the request arrived: a code that expires while the request waits for a lock is still accepted. If an exit arrived before the entry it follows had committed, only the time of the state change (the end of the session and the use or revocation of its code) is raised to the entry time, so a session never ends before it begins; the event keeps the request time. The creation time of an EXIT code is raised in the same way, so a code is never older than its session.
 
-\textbf{Lock order.} Every writer, including the scheduled events still to be written, must acquire row locks with \texttt{SELECT .\allowbreak{}.\allowbreak{}.\allowbreak{} FOR UPDATE} in the order vehicle → session → code, permit or pass. A vehicle is found through the plate index without a lock and then locked by primary key, because locking through the secondary index can deadlock with a sale. After locking, the procedure checks that the row is still ACTIVE and still carries the scanned plate. If a sale has retired it, the lookup is repeated, at most three times, and finds the new owner's row, so a session is never opened on a retired vehicle. A sale is refused while the vehicle has an open session. A registration uses the same lookup. If the plate has no active row there is nothing to lock, and the unique key on \texttt{active\_\allowbreak{}plate} lets only one of two concurrent registrations succeed. When two guards issue a pass for the same new plate, the loser rolls back, starts again and uses the row the winner created.
+\textbf{Lock order.} Every procedure or scheduled job that changes a vehicle's sessions, codes, permits or passes locks rows in the order vehicle → session → code, permit or pass. Direct administrative writes do not follow this order. Deactivating a person or suspending a card while an entry is in progress may therefore not stop that entry; it applies to every later request. A vehicle is found through the plate index without a lock and then locked by primary key, because locking through the secondary index can deadlock with a sale. After locking, the procedure checks that the row is still ACTIVE and still carries the scanned plate. If a sale has retired it, the lookup is repeated, at most three times, and finds the new owner's row, so a session is never opened on a retired vehicle. A sale is refused while the vehicle has an open session. A registration uses the same lookup. If the plate has no active row there is nothing to lock, and the unique key on \texttt{active\_\allowbreak{}plate} lets only one of two concurrent registrations succeed. When two guards issue a pass for the same new plate, the loser rolls back, starts again and uses the row the winner created.
 
-\textbf{Policy edits.} A policy may be edited only until a session has used it. The entry procedure reads the matching policies with \texttt{FOR SHARE}~\cite{mysql-locking}, so it waits for an uncommitted edit, and an edit waits for an uncommitted entry and is then refused by the freeze trigger. Without this lock, a session could store a time limit that its policy no longer has.
+\textbf{Policy edits.} The rule of a policy may be edited only until a session has used it. The entry procedure reads the matching policies with \texttt{FOR SHARE}~\cite{mysql-locking}, so it waits for an uncommitted edit, and an edit waits for an uncommitted entry and is then refused by the freeze trigger. Without this lock, a session could store a time limit that its policy no longer has.
 
 \textbf{Deadlocks and retry.} This order reduces the risk of deadlocks but does not exclude them, because foreign-key and unique-key checks also take locks. Every procedure that writes has an exit handler that rolls back the entire transaction and re-signals the error, so a failed call leaves no partial changes. The caller should then retry the whole call on errors 1213 (deadlock) and 1205 (lock-wait timeout) a bounded number of times, for example three, with a short random back-off and the same \texttt{request\_\allowbreak{}id}. If the first attempt had in fact committed, the retry returns its original result (Section~\ref{sec:idem}). InnoDB rolls back only the last statement on a lock-wait timeout by default~\cite{mysql-errors}, which is why the handler rolls back explicitly. Business rejections are not retried, and \texttt{REQUEST\_\allowbreak{}CONFLICT} needs a new id. Only gate requests carry an id: if the connection is lost during another procedure, the application must check whether the change took effect before calling again. This retry is not yet implemented.
 
 \subsection{Access code lifecycle}\label{sec:codes}
 
-\textbf{Validity.} The generated column \texttt{valid\_\allowbreak{}flag} marks an outstanding code. It cannot express expiry, because MySQL does not allow the current time in a generated column. A code is valid only if it is outstanding (\texttt{valid\_\allowbreak{}flag = 1}, declarative) and unexpired (\texttt{expires\_\allowbreak{}at > NOW(3)}, checked by the procedures). For an EXIT code, the session's permit must also still be ACTIVE. Expired codes are rejected independently of the scheduled event, still to be written, that will revoke them: a code revoked after its expiry is still reported as \texttt{CODE\_\allowbreak{}EXPIRED}.
+\textbf{Validity.} The generated column \texttt{valid\_\allowbreak{}flag} marks an outstanding code. It cannot express expiry, because MySQL does not allow the current time in a generated column. A code is valid only if it is outstanding (\texttt{valid\_\allowbreak{}flag = 1}, declarative) and unexpired (\texttt{expires\_\allowbreak{}at > NOW(3)}, checked by the procedures). For an EXIT code, the session's permit must also still be ACTIVE. Expired codes are rejected independently of the scheduled event that revokes them every minute: a code revoked after its expiry is still reported as \texttt{CODE\_\allowbreak{}EXPIRED}.
 
-\textbf{Issuing.} \texttt{sp\_\allowbreak{}create\_\allowbreak{}access\_\allowbreak{}code} locks the vehicle row, revokes every outstanding code of that vehicle, expired or not, and inserts the new code in one transaction. An expired code can therefore never block a new one. An ENTRY code can be issued only while the vehicle has no open session, and an EXIT code only while it has one. An EXIT code also requires that the permit used at entry is still ACTIVE: if that permit was revoked and replaced during the visit, the exit would refuse the code, so issuing it is refused and the vehicle leaves by guard override.
+\textbf{Issuing.} \texttt{sp\_\allowbreak{}create\_\allowbreak{}access\_\allowbreak{}code} locks the vehicle row, revokes every outstanding code of that vehicle, expired or not, and inserts the new code in one transaction. An expired code can therefore never block a new one. Any code requires a permit that is valid at that moment. An ENTRY code can be issued only while the vehicle has no open session, and an EXIT code only while it has one. An EXIT code also requires that the permit used at entry is still ACTIVE: if that permit was revoked and replaced during the visit, the exit would refuse the code, so issuing it is refused and the vehicle leaves by guard override.
 
 \textbf{Binding an EXIT code to its session (I7).} The schema does not store the session for which a code was issued; the procedures enforce the binding:
 
@@ -450,7 +450,7 @@ A retried gate request must have the same effect as the original (FR6). Two colu
 
 \begin{enumerate}
 \tightlist
-\item \textbf{Origin and scope.} The gate controller generates the \texttt{request\_\allowbreak{}id} (at most 64 characters) once per physical request and reuses it for every retry. It is unique across all gates and for all time, because the key is global and the log is append-only.
+\item \textbf{Origin and scope.} The gate controller generates the \texttt{request\_\allowbreak{}id} (at most 64 characters) once per physical request and reuses it for every retry. It is unique across all gates and for all time, because the key is global and the log is append-only. A new scan, including a guard override after a rejection, needs a new \texttt{request\_\allowbreak{}id}. Identifiers are compared without regard to case.
 \item \textbf{Replay.} If an event with the same id and fingerprint exists, the procedure returns the stored result, reject reason and session id, and writes nothing. If an entry committed but the response was lost, the retry returns the original ACCEPTED result, not \texttt{DUPLICATE\_\allowbreak{}ENTRY}.
 \item \textbf{Concurrent requests with the same id.} Both calls lock the same vehicle row; the second waits, repeats the lookup and returns the first call's result. If the plate is unknown there is no row to lock and both may reach the insert. The loser hits the unique key (error 1062), rolls back its entire transaction and returns the winner's stored result.
 \item \textbf{Same id, different content.} If the fingerprint differs, the procedure returns REJECTED with \texttt{REQUEST\_\allowbreak{}CONFLICT} and no session, and writes nothing, also when the two requests arrive at the same instant. Otherwise vehicle B, reusing the id of vehicle A's accepted request, would receive ACCEPTED without a session. The conflict is not logged, because the id is already taken; the gate must send the request again under a new id.
@@ -458,7 +458,7 @@ A retried gate request must have the same effect as the original (FR6). Two colu
 
 \section{Security Design}\label{sec:security}
 
-MySQL privileges limit what each application account can do, procedures and triggers check who is acting, and the application layer protects sensitive values before they reach the database.
+MySQL privileges limit what each application account can do, procedures and triggers check who is acting, and the application layer protects sensitive values before they reach the database. The database accounts, encryption module and connection module are implemented and tested; the Flask login flow that uses them is pending.
 
 \subsection{Accounts and least privilege}\label{sec:accounts}
 
@@ -533,7 +533,7 @@ Telephone number & \texttt{phone\_\allowbreak{}enc}, \texttt{visitor\_\allowbrea
 
 \section{Testing}
 
-Eleven automated suites with 238 checks, followed by a run of the gate simulator, all pass on the target release line (MySQL 8.4.2) and also on MySQL 8.0.46 (Table~\ref{tab:tests}). The script \texttt{run\_\allowbreak{}all\_\allowbreak{}tests.\allowbreak{}sh} rebuilds the database, runs everything and stops with an error code at the first suite that fails. A check is one SQL statement in the first suite, one race scenario in the two concurrency suites, and one test case elsewhere.
+Eleven automated suites with 244 checks, followed by a run of the gate simulator, all pass on the target release line (MySQL 8.4.2) and also on MySQL 8.0.46 (Table~\ref{tab:tests}). The script \texttt{run\_\allowbreak{}all\_\allowbreak{}tests.\allowbreak{}sh} rebuilds the database, runs everything and stops with an error code at the first suite that fails. A check is one SQL statement in the first suite, one race scenario in the two concurrency suites, and one test case elsewhere.
 
 \begin{table}[htbp]\centering\small
 \caption{Test suites and results (identical on MySQL 8.4.2 and 8.0.46).}\label{tab:tests}
@@ -543,16 +543,16 @@ Eleven automated suites with 238 checks, followed by a run of the gate simulator
 \midrule
 Constraint tests & 79 statements, 37 of them invalid writes that must be rejected by the intended constraint or trigger & 79 \\
 Database concurrency & Simultaneous entry, simultaneous use of one EXIT code; 20 rounds each & 2 \\
-Procedure tests & Normal flows, rejections and time-dependent behaviour & 58 \\
-Procedure concurrency & 18 race scenarios: 14 with 50 rounds, 4 load or blocking scenarios with 3--5 rounds & 18 \\
+Procedure tests & Normal flows, rejections and time-dependent behaviour, scheduled jobs & 61 \\
+Procedure concurrency & 20 race scenarios: 15 with 50 rounds, 5 load or blocking scenarios with 3--5 rounds & 20 \\
 Audit and triggers & Append-only logs, audit actor and content, protected columns & 23 \\
-Admin procedures & Vehicle registration, permit status, audit of a sale, lifting a ban, resolving an alert & 16 \\
+Admin procedures & Vehicle registration, banned plates, permit status, audit of a sale, lifting a ban, resolving an alert & 17 \\
 Caller identity & User-specific procedures refuse other callers, also on a replay, and change nothing & 7 \\
 Owner isolation & Owners see only their own vehicles, history and codes & 8 \\
 Least privilege & Exact grants per role, and real logins with the five accounts & 9 \\
 Connection reuse & No user or unfinished transaction leaks to the next request & 6 \\
 Encryption & Keys, normalization, digests, tampering, key rotation & 12 \\
-\textbf{Total} &  & \textbf{238} \\
+\textbf{Total} &  & \textbf{244} \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -560,9 +560,9 @@ Encryption & Keys, normalization, digests, tampering, key rotation & 12 \\
 
 \textbf{Rejections for the right reason.} Each invalid write names the MySQL error and the constraint, column or trigger message it must produce, for example error 1062 on \texttt{uq\_\allowbreak{}sessions\_\allowbreak{}one\_\allowbreak{}open} for a second open session. Any other error, such as a misspelled column, fails the check.
 
-\textbf{Representative cases.} When two gates submit an entry for the same vehicle simultaneously, exactly one session is opened and the other request is rejected with a duplicate-entry alert. When an owner exits by card while another driver scans the vehicle's EXIT code at a different gate, exactly one exit is accepted. A policy window from 22:00 to 06:00 is evaluated correctly at 23:59, 00:00, 05:59 and 06:00. In the procedure suite, a deadlock, a lock-wait timeout or any other unexpected database error is a failure; none occurred in the reported runs. The database-level suite deliberately omits the vehicle lock to test the constraints alone. There, two simultaneous entries may end in a deadlock instead of a duplicate-key error, depending on timing; both are accepted, because InnoDB rolls the loser back and exactly one session is opened.
+\textbf{Representative cases.} When two gates submit an entry for the same vehicle simultaneously, exactly one session is opened and the other request is rejected with a duplicate-entry alert. When an owner exits by card while another driver scans the vehicle's EXIT code at a different gate, exactly one exit is accepted. While one vehicle is held locked, an entry of another vehicle still completes, so no global lock serializes the gates. A policy window from 22:00 to 06:00 is evaluated correctly at 23:59, 00:00, 05:59 and 06:00. In the procedure suite, a deadlock, a lock-wait timeout or any other unexpected database error is a failure; none occurred in the reported runs. The database-level suite deliberately omits the vehicle lock to test the constraints alone. There, two simultaneous entries may end in a deadlock instead of a duplicate-key error, depending on timing; both are accepted, because InnoDB rolls the loser back and exactly one session is opened.
 
-\textbf{Gate simulator.} The simulator registers synthetic vehicles through the admin procedures, then sends requests from several threads through \texttt{sp\_\allowbreak{}entry} and \texttt{sp\_\allowbreak{}exit}. It mixes in unknown plates and cards, wrong lanes, retries, reused identifiers and races for one vehicle, checks that each retry returns the stored result, reject reason and session and that each reused identifier returns \texttt{REQUEST\_\allowbreak{}CONFLICT}, then checks a set of invariants on the final state and that each request identifier was logged exactly once. Any unexpected error fails the run. Table~\ref{tab:sim} gives one run. The number of calls exceeds the number of logged events because a replay or a conflict writes nothing. An iteration can also end before any gate call, when a guest pass is refused because the guest vehicle is already on campus; repeated runs gave between 0 and 4 such iterations. The simulator uses no access codes, and a final state cannot show that logs are append-only; the procedure and security suites cover both.
+\textbf{Gate simulator.} The simulator registers synthetic vehicles through the admin procedures, then sends requests from several threads through \texttt{sp\_\allowbreak{}entry} and \texttt{sp\_\allowbreak{}exit}. It mixes in unknown plates and cards, wrong lanes, retries, reused identifiers and races for one vehicle, checks that each retry returns the stored result, reject reason and session and that each reused identifier returns \texttt{REQUEST\_\allowbreak{}CONFLICT}, then checks a set of invariants on the final state and that each request identifier was logged exactly once. Any unexpected error fails the run. Table~\ref{tab:sim} gives one run. The number of calls exceeds the number of logged events because a replay or a conflict writes nothing. The simulator uses no access codes, and a final state cannot show that logs are append-only; the procedure and security suites cover both.
 
 \begin{table}[htbp]\centering\small
 \caption{Simulator run: \texttt{gate\_simulator.py -{}-vehicles 200 -{}-guests 40 -{}-requests 10000 -{}-threads 8 -{}-seed 7 -{}-ephemeral-keys}.}\label{tab:sim}
@@ -586,7 +586,7 @@ The seed fixes the requests that each thread draws, but not how the threads inte
 
 \section{Task Division}\label{sec:tasks}
 
-Table~\ref{tab:tasks} gives each member's responsibilities and Table~\ref{tab:status} the state of each requirement. The schema, stored procedures, security layer, encryption and connection modules and gate simulator are complete, within the limits noted at the end of Section~\ref{sec:security}. The remaining work, due with the final submission, is the pending part of Table~\ref{tab:status}, together with bounded retry in the application layer and index selection with EXPLAIN ANALYZE at 10,000 and 100,000 gate events.
+Table~\ref{tab:tasks} gives each member's responsibilities and Table~\ref{tab:status} the state of each requirement. The schema, stored procedures, scheduled jobs, security layer, encryption and connection modules and gate simulator are complete, within the limits noted at the end of Section~\ref{sec:security}. The remaining work, due with the final submission, is the pending part of Table~\ref{tab:status}, together with bounded retry in the application layer and index selection with EXPLAIN ANALYZE at 10,000 and 100,000 gate events.
 
 \begin{table}[!htbp]\centering\small
 \caption{Task division.}\label{tab:tasks}
@@ -613,8 +613,8 @@ FR7--FR9 & Access-code and guest-pass procedures & Procedure and concurrency sui
 FR10 & Admin procedures, column-level grants & Admin, audit and privilege suites & Database done; pages pending \\
 FR11 & Owner procedures & Owner isolation suite & Database done; pages pending \\
 FR12 & Guard and analyst views & Privilege suite (access only) & Views done; dashboard pending \\
-FR13 & Overstay rule in views; expired pass detected at exit & Procedure suite & Scheduled events pending \\
-FR14, FR15 & Analyst views & --- & Reports pending \\
+FR13 & Views; expired pass detected at exit; two scheduled jobs, run every minute & Procedure and concurrency suites & Done \\
+FR14, FR15 & Analyst views, SQL reports & --- & Queries written; pages pending \\
 FR16 & Role accounts, login lookup & Privilege suite & Database done; login pages pending \\
 \bottomrule
 \end{tabular}
@@ -660,7 +660,7 @@ Figures~\ref{fig:erdpeople}--\ref{fig:erdmon} show every attribute and all 36 re
 \clearpage
 \section{Table Definitions}\label{sec:ddl}
 
-The statements below create all 17 relations with their keys, checks and generated columns. They are taken from \texttt{sql/schema.sql} with comments removed. Triggers, views, procedures and privileges are in the \texttt{sql} folder of the repository (\url{https://github.com/thaolinh247/VinUni-database-project-CampusFlow}).
+The statements below create all 17 relations with their keys, checks and generated columns. They are taken from \texttt{sql/schema.sql} with comments removed. Triggers, views, procedures and privileges are in the \texttt{sql} folder of the repository.
 
 \lstinputlisting[basicstyle=\ttfamily\scriptsize,frame=none,aboveskip=6pt]{ddl_tables.sql}
 

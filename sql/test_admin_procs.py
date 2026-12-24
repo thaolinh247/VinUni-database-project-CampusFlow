@@ -91,6 +91,19 @@ def _(c):
         eq(q1(c, "SELECT COUNT(*) FROM vehicles WHERE plate_hmac = %s", (plate,)), 1, 'rows')
 
 
+@test('V6 assign owner refused while the guest plate is banned; allowed once the ban is lifted')
+def _(c):
+    adm, g, owner, plate = admin(c), guard(c), person(c), H(uid('plate'))
+    gp, vid = guest_pass(c, g, plate)
+    ban = ex(c, "INSERT INTO blacklist (vehicle_id, reason, valid_from) VALUES (%s, 'test', '2026-12-01')", (vid,))
+    check('blacklisted' in refused_call(c, 'sp_assign_owner', adm, vid, owner), 'banned')
+    eq(q1(c, "SELECT owner_person_id FROM vehicles WHERE vehicle_id = %s", (vid,)), None, 'owner unchanged')
+    eq(q1(c, "SELECT status FROM guest_passes WHERE guest_pass_id = %s", (gp,)), 'ACTIVE', 'pass unchanged')
+    call(c, 'sp_lift_blacklist', adm, ban, None)
+    call(c, 'sp_assign_owner', adm, vid, owner)
+    eq(q1(c, "SELECT owner_person_id FROM vehicles WHERE vehicle_id = %s", (vid,)), owner, 'owner after lift')
+
+
 # ---------------------------------------------------------------- permit status
 
 @test('P1 suspend -> entry refused (PERMIT_INVALID); reactivate -> accepted; audited old/new')
