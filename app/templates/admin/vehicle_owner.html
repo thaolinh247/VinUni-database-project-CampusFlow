@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block content %}
+<h4 class="mb-3">Xe {{ v.plate_masked }} (#{{ v.vehicle_id }})</h4>
+{% for msg in get_flashed_messages() %}<div class="alert alert-info">{{ msg }}</div>{% endfor %}
+
+<p>Chủ hiện tại:
+  {% if v.owner_person_id %}#{{ v.owner_person_id }}{% else %}chưa có (xe khách){% endif %}
+</p>
+
+<form method="post" class="bg-white p-3 border rounded" style="max-width: 480px;">
+  <label class="form-label">Chủ mới</label>
+  <select class="form-select mb-3" name="person_id" required>
+    {% for p in people %}<option value="{{ p.person_id }}">{{ p.full_name }} (#{{ p.person_id }})</option>{% endfor %}
+  </select>
+  <button class="btn btn-warning">
+    {% if v.owner_person_id %}Chuyển chủ (xe cũ thành RETIRED){% else %}Gán chủ{% endif %}
+  </button>
+  <a class="btn btn-link" href="{{ url_for('admin_vehicles') }}">Quay lại</a>
+</form>
+{% endblock %}

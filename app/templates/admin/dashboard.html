@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block content %}
+<h4 class="mb-3">Tổng quan</h4>
+
+<div class="row g-3">
+  <div class="col-md-4">
+    <div class="bg-white p-3 border rounded"><h6>Xe đang trong trường</h6><canvas id="campus"></canvas></div>
+  </div>
+  <div class="col-md-4">
+    <div class="bg-white p-3 border rounded"><h6>Lượt vào 14 ngày gần nhất</h6><canvas id="days"></canvas></div>
+  </div>
+  <div class="col-md-4">
+    <div class="bg-white p-3 border rounded"><h6>Cảnh báo theo loại</h6><canvas id="alerts"></canvas></div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script>
+const DATA = {{ chart|tojson }};
+
+function draw(id, type, d) {
+  new Chart(document.getElementById(id), {
+    type: type,
+    data: { labels: d.labels, datasets: [{ data: d.values, label: "" }] },
+    options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } }
+  });
+}
+
+draw("campus", "bar", DATA.campus);
+draw("days", "line", DATA.days);
+draw("alerts", "bar", DATA.alerts);
+</script>
+{% endblock %}
