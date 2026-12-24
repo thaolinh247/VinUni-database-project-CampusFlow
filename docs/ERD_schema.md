@@ -137,7 +137,7 @@ Every gate operation and every write with a business rule goes through one of th
 | `sp_revoke_access_code` | OWNER | user_id, code_id → revoked | Owner cancels a code; FALSE if it was no longer valid |
 | `sp_issue_guest_pass` | GUARD | guard_user_id, plate_hmac, plate_enc, plate_masked, vehicle_type_id, person_type_id, visitor_name, visitor_phone_enc, valid_until → guest_pass_id, vehicle_id | Creates the ownerless vehicle row for a new plate; refused for owned / banned / on-campus vehicles; revokes unused older passes; two guards with the same new plate → the loser retries on the winner's row |
 | `sp_issue_permit` | ADMIN | user_id, vehicle_id, valid_from, valid_until → permit_id | Issue / renew (vehicle row locked; overlap trigger as backstop); audited |
-| `sp_assign_owner` | ADMIN | user_id, vehicle_id, person_id | Ownerless vehicle → owner; revokes its ACTIVE guest passes; refused on campus; audited |
+| `sp_assign_owner` | ADMIN | user_id, vehicle_id, person_id | Ownerless vehicle → owner; revokes its ACTIVE guest passes; refused on campus or for a banned plate; audited |
 | `sp_transfer_vehicle` | ADMIN | user_id, vehicle_id, new_owner_person_id → new_vehicle_id | Sale in one transaction (see rules); audited |
 
 Internal, not granted to any role: `sp_gate_entry_core`, `sp_gate_exit_core`, `sp_lock_vehicle_by_plate`, `fn_user_has_role`.
@@ -210,7 +210,7 @@ Implementation rules:
 - Every procedure with a user parameter requires it to equal `@app_user_id` (set by the backend for the logged-in user).
 - Gate idempotency (FR6): `gate_events.request_fingerprint` = SHA-256 of the whole request (entry / exit, lane, plate / card / code HMACs, guard, override reason). A retry with the same request_id and the same fingerprint replays the first answer; the same request_id with another fingerprint returns REJECTED / REQUEST_CONFLICT and writes nothing (also when the two arrive at the same instant).
 - Permit status (`sp_set_permit_status`): ACTIVE <-> SUSPENDED, ACTIVE / SUSPENDED -> REVOKED; REVOKED is final.
-- Vehicle registration (`sp_register_vehicle`): refused for a plate that is already ACTIVE (use assign owner / transfer) or banned.
+- Vehicle registration (`sp_register_vehicle`): refused for a plate that is already ACTIVE (use assign owner / transfer) or banned. `sp_assign_owner` also refuses a banned plate (Dec 24).
 
 ## Query rules for the app and reports
 - Owner history (FR11, web): show only sessions that have a permit (`permit_id IS NOT NULL`) of a vehicle the owner owns — sessions opened by the owner's card or by the owner's access code. Guest-pass sessions from before the vehicle was registered have no permit, so they never appear: the owner sees only data tied to themselves.

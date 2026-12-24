@@ -984,13 +984,16 @@ BEGIN
 END//
 
 -- Register a guest (ownerless) vehicle to a person. Revokes its ACTIVE guest passes
--- in the same transaction (assumption 9). Refused while the vehicle is on campus.
+-- in the same transaction (assumption 9). Refused while the vehicle is on campus or its plate
+-- is banned (same rule as registration, transfer and guest passes).
 CREATE PROCEDURE sp_assign_owner(
   IN p_admin_user_id INT UNSIGNED,
   IN p_vehicle_id    INT UNSIGNED,
   IN p_person_id     INT UNSIGNED)
 SQL SECURITY DEFINER
 BEGIN
+  DECLARE v_now DATETIME(3);
+  DECLARE v_plate_hmac BINARY(32);
   DECLARE v_owner INT UNSIGNED DEFAULT NULL;
   DECLARE v_status VARCHAR(10);
   DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
@@ -1010,8 +1013,9 @@ BEGIN
   COMMIT;
   SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
   START TRANSACTION;
+  SET v_now = NOW(3);
 
-  SELECT owner_person_id, status INTO v_owner, v_status
+  SELECT owner_person_id, status, plate_hmac INTO v_owner, v_status, v_plate_hmac
   FROM vehicles WHERE vehicle_id = p_vehicle_id FOR UPDATE;
   IF v_status IS NULL OR v_status <> 'ACTIVE' THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'assign owner: vehicle not found or RETIRED';
@@ -1021,6 +1025,11 @@ BEGIN
   END IF;
   IF EXISTS (SELECT 1 FROM parking_sessions WHERE vehicle_id = p_vehicle_id AND open_flag = 1) THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'assign owner: vehicle is on campus';
+  END IF;
+  IF EXISTS (SELECT 1 FROM blacklist b JOIN vehicles v ON v.vehicle_id = b.vehicle_id
+             WHERE v.plate_hmac = v_plate_hmac AND b.valid_from <= v_now
+               AND (b.valid_until IS NULL OR b.valid_until > v_now)) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'assign owner: plate is blacklisted';
   END IF;
 
   UPDATE vehicles SET owner_person_id = p_person_id WHERE vehicle_id = p_vehicle_id;
