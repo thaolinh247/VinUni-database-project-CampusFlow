@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block content %}
+<h4 class="mb-3">Sửa người #{{ p.person_id }}</h4>
+{% for msg in get_flashed_messages() %}<div class="alert alert-info">{{ msg }}</div>{% endfor %}
+
+<form method="post" class="bg-white p-3 border rounded" style="max-width: 480px;">
+  <label class="form-label">Họ tên</label>
+  <input class="form-control mb-2" name="full_name" value="{{ p.full_name }}" required>
+
+  <label class="form-label">Email</label>
+  <input class="form-control mb-2" name="email" type="email" value="{{ p.email }}" required>
+
+  <label class="form-label">Số điện thoại mới (để trống = giữ nguyên)</label>
+  <input class="form-control mb-2" name="phone">
+
+  <label class="form-label">Loại người</label>
+  <select class="form-select mb-2" name="person_type_id">
+    {% for t in types %}
+      <option value="{{ t.person_type_id }}" {% if t.person_type_id == p.person_type_id %}selected{% endif %}>{{ t.name }}</option>
+    {% endfor %}
+  </select>
+
+  <label class="form-label">Trạng thái</label>
+  <select class="form-select mb-3" name="status">
+    <option value="ACTIVE" {% if p.status == 'ACTIVE' %}selected{% endif %}>ACTIVE</option>
+    <option value="INACTIVE" {% if p.status == 'INACTIVE' %}selected{% endif %}>INACTIVE</option>
+  </select>
+
+  <button class="btn btn-primary">Lưu</button>
+  <a class="btn btn-link" href="{{ url_for('admin_persons') }}">Quay lại</a>
+</form>
+{% endblock %}

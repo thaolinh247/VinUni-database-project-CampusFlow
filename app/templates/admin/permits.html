@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block content %}
+<h4 class="mb-3">Permit</h4>
+{% for msg in get_flashed_messages() %}<div class="alert alert-info">{{ msg }}</div>{% endfor %}
+
+<form method="post" class="row g-2 mb-4 bg-white p-3 border rounded">
+  <div class="col-md-4">
+    <select class="form-select" name="vehicle_id" required>
+      {% for v in vehicles %}<option value="{{ v.vehicle_id }}">{{ v.plate_masked }} (#{{ v.vehicle_id }})</option>{% endfor %}
+    </select>
+  </div>
+  <div class="col-md-3">
+    <input class="form-control" type="datetime-local" name="valid_from" title="Từ (để trống = bây giờ)">
+  </div>
+  <div class="col-md-3">
+    <input class="form-control" type="datetime-local" name="valid_until" title="Đến (để trống = không thời hạn)">
+  </div>
+  <div class="col-md-2"><button class="btn btn-primary w-100">Cấp permit</button></div>
+</form>
+
+<table class="table table-sm table-bordered bg-white">
+  <thead class="table-light">
+    <tr><th>ID</th><th>Xe</th><th>Chủ</th><th>Từ</th><th>Đến</th><th>Trạng thái</th><th>Đổi trạng thái</th></tr>
+  </thead>
+  <tbody>
+  {% for p in permits %}
+    <tr>
+      <td>{{ p.permit_id }}</td>
+      <td>{{ p.plate_masked }}</td>
+      <td>{{ p.owner_name or '' }}</td>
+      <td>{{ p.valid_from }}</td>
+      <td>{{ p.valid_until or 'không thời hạn' }}</td>
+      <td>{{ p.status }}</td>
+      <td>
+        <form method="post" action="{{ url_for('admin_permit_status', pid=p.permit_id) }}" class="d-flex gap-1">
+          <select class="form-select form-select-sm" name="status">
+            {% for s in ['ACTIVE', 'SUSPENDED', 'REVOKED'] %}
+              <option value="{{ s }}" {% if s == p.status %}selected{% endif %}>{{ s }}</option>
+            {% endfor %}
+          </select>
+          <button class="btn btn-sm btn-outline-secondary">Lưu</button>
+        </form>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}
