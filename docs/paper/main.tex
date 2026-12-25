@@ -41,12 +41,23 @@
   morekeywords={GENERATED,ALWAYS,STORED,ENGINE,UNSIGNED,BIGINT,SMALLINT,TINYINT,DATETIME,AUTO_INCREMENT,IF}
 }
 
-\title{\textbf{CampusFlow}\\[2pt] \large Database Design Document}
-\author{
-  Nguyen Minh Quyen \and Huynh Le Hoang Ngoc \and Pham Thao Linh \and Le Hai Ngoc\\[4pt]
+\title{\vspace{-2.2cm}\textbf{CampusFlow}\\[2pt] \large Database Design Document}
+\author{%
+  \normalsize\renewcommand{\arraystretch}{1.1}%
+  \begin{tabular}[b]{@{}ll@{}}
+  \toprule
+  \textbf{Name} & \textbf{Student ID} \\
+  \midrule
+  Nguyen Minh Quyen & V202502105 \\
+  Huynh Le Hoang Ngoc & V202502957 \\
+  Le Hai Ngoc & V202502204 \\
+  Pham Thao Linh & V202502127 \\
+  \bottomrule
+  \end{tabular}\\[10pt]
+  \normalsize Instructor: Le Duy Dung\\[2pt]
   \small COMP3030 -- Database and Database Systems, VinUniversity
 }
-\date{December 2026}
+\date{\normalsize 25 December 2026}
 
 \setlength{\emergencystretch}{3em}
 \renewcommand{\topfraction}{0.9}\renewcommand{\bottomfraction}{0.8}
@@ -326,7 +337,9 @@ Table~\ref{tab:keys} gives the candidate keys of each relation, the non-trivial 
 
 Table~\ref{tab:redundant} lists the main attributes that are determined by something other than a key, or that could be mistaken for one. The level of assurance differs: some are enforced by the DBMS, others only by the procedures or the application.
 
-\begin{longtable}{@{}>{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.25}}>{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.39}}>{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.36}}@{}}
+{\renewcommand{\arraystretch}{1.1}
+\enlargethispage{\baselineskip}
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.23}}>{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.38}}>{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.39}}@{}}
 \caption{Redundant values (R), historical facts (H) and independent references (I).}\label{tab:redundant}\\
 \toprule
 \textbf{Attribute and kind} & \textbf{Why it is kept} & \textbf{Mechanism and assurance} \\
@@ -349,6 +362,7 @@ Table~\ref{tab:redundant} lists the main attributes that are determined by somet
 \texttt{access\_\allowbreak{}codes.\allowbreak{}used\_\allowbreak{}at} (R) & Equals the entry or exit time of the session that used the code; lets \texttt{valid\_\allowbreak{}flag} be computed from the same tuple & Procedural: set in the same transaction as the session; UNIQUE on each code reference \\
 \texttt{access\_\allowbreak{}codes.\allowbreak{}expires\_\allowbreak{}at} (R) & Scans compare one stored value; a future lifetime change would not alter issued codes & Procedural: \texttt{created\_\allowbreak{}at} + 1 hour, set by \texttt{sp\_\allowbreak{}create\_\allowbreak{}access\_\allowbreak{}code}; CHECK only ensures \texttt{expires\_\allowbreak{}at} \textgreater{} \texttt{created\_\allowbreak{}at} \\
 \end{longtable}
+}
 
 
 \section{Physical Design and DDL}\label{sec:physical}
