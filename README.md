@@ -147,7 +147,10 @@ Relationships (summary):
 │       └── figures/           # ERD figures of the design document (PDF) and the scripts that draw them
 ├── app/
 │   ├── crypto.py              # HMAC-SHA256 lookups, AES-256-GCM *_enc values, plate masking, keys from env
-│   ├── db.py                  # one pool per MySQL account; per-request @app_user_id and cleanup
+│   ├── db.py                  # one pool per MySQL account; per-request @app_user_id and cleanup; retry on deadlock
+│   ├── web.py                 # Flask pages: login, admin, guard, owner
+│   ├── templates/
+│   ├── test_web.py            # guard pages and web security (login, roles, CSRF, XSS)
 │   ├── test_crypto.py
 │   └── test_connection_reuse.py
 ├── sim/
@@ -217,7 +220,11 @@ python3 sql/seed_demo.py
 #    Check: this must list ev_session_alerts and ev_revoke_expired_codes.
 mysql -u root -p -e "SHOW EVENTS FROM campusflow"
 
-# 3. Gate simulator (keys from .env; --ephemeral-keys for throwaway keys)
+# 3. Web app: http://127.0.0.1:5000 (needs FLASK_SECRET_KEY in .env and the accounts of step 1).
+#    FLASK_DEBUG=1 turns on reload and the debugger, for development only.
+python3 app/web.py
+
+# 4. Gate simulator (keys from .env; --ephemeral-keys for throwaway keys)
 python3 sim/gate_simulator.py --vehicles 200 --guests 40 --requests 10000 --threads 8
 ```
 
@@ -225,7 +232,7 @@ python3 sim/gate_simulator.py --vehicles 200 --guests 40 --requests 10000 --thre
 
 The MySQL server must run in campus local time (`time_zone = '+07:00'`, see the conventions in `schema.sql`); access policies compare `NOW()` with local opening hours.
 
-To run one suite by hand, rebuild with step 1, then `python3 sql/run_tests.py sql/test_constraints.sql`, `python3 sql/test_concurrency_db.py`, or any of the other `test_*.py` files (suites 3-10 in `run_all_tests.sh` can share one database).
+To run one suite by hand, rebuild with step 1, then `python3 sql/run_tests.py sql/test_constraints.sql`, `python3 sql/test_concurrency_db.py`, or any of the other `test_*.py` files (suites 3-11 in `run_all_tests.sh` can share one database).
 
 Connection settings for every script, test and the simulator live in one place, `app/config.py`: it reads `CF_DB_HOST` / `CF_DB_PORT` or `CF_DB_SOCKET` and `CF_SETUP_USER` / `CF_SETUP_PASSWORD` from the environment or `.env`, and with nothing set it finds the local socket on Linux (`/var/run/mysqld/mysqld.sock`) or macOS (`/tmp/mysql.sock`), else uses TCP `127.0.0.1:3306`. `python3 app/config.py` prints what it will use. On macOS with a root password, put `CF_SETUP_PASSWORD=...` in `.env` and run the same commands; `run_all_tests.sh` passes the settings to the `mysql` client too. The backend uses `app/db.py`: one pool per `cf_*` account, `SET @app_user_id` for the logged-in user on every request (audit triggers and procedures refuse writes without it). Never commit passwords or HMAC / encryption keys: they live in `.env` (ignored by Git).
 

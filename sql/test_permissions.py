@@ -147,6 +147,31 @@ def _(c):
              "OR File_priv='Y' OR Process_priv='Y')"), 0, 'no server privileges')
 
 
+@test('G3 procedures run as cf_definer, not root: locked account, no more table rights than planned')
+def _(c):
+    owners = q(c, "SELECT routine_name, definer FROM information_schema.routines "
+                  "WHERE routine_schema = 'campusflow' AND routine_name <> 'fn_audit_actor'")
+    check(len(owners) >= 25, f'only {len(owners)} routines')
+    eq([r for r in owners if r[1] != 'cf_definer@localhost'], [], 'routines with another definer')
+    try:
+        config.connect('cf_definer').close()
+        raise Fail('login as cf_definer was allowed')
+    except mysql.connector.Error as e:
+        eq(e.errno, 3118, 'account locked')
+    got = {t: set(p) for t, p in q(c, "SELECT Table_name, Table_priv FROM mysql.tables_priv "
+                                      "WHERE User = 'cf_definer' AND Db = 'campusflow'")}
+    read, write = {'Select'}, {'Select', 'Insert', 'Update'}
+    want = {**dict.fromkeys(('person_types', 'persons', 'app_users', 'vehicle_types', 'cards', 'gates',
+                             'gate_lanes', 'access_policies'), read),
+            **dict.fromkeys(('vehicles', 'permits', 'access_codes', 'guest_passes', 'parking_sessions',
+                             'alerts'), write),
+            'blacklist': {'Select', 'Update', 'Delete'}, 'gate_events': {'Select', 'Insert'},
+            'audit_logs': {'Insert'}}
+    eq(got, want, 'table rights')
+    eq(q1(c, "SELECT GROUP_CONCAT(privilege_type) FROM information_schema.user_privileges "
+             "WHERE grantee = %s", ("'cf_definer'@'localhost'",)), 'USAGE', 'server privileges')
+
+
 # ---------------------------------------------------------------- 2/3. guard
 
 @test('R1 guard: gate procedures, guest pass, views — and nothing else')

@@ -20,8 +20,8 @@ Dec 20-22 (branch `feature/security-testing`), what changed, and what is still o
 | Roles and grants | `sql/roles.sql`, `sql/create_accounts.py` | **new**; five least-privilege roles and login accounts |
 | Application layer | `app/config.py`, `app/crypto.py`, `app/db.py` | **new**; connection settings, HMAC / AES-GCM, pooled connections per role |
 | Gate simulator | `sim/gate_simulator.py` | **new**; multi-threaded gate traffic through the real procedures |
-| Tests | `sql/run_all_tests.sh` (12 suites) | 244 automated checks + a simulator run, all passing on MySQL 8.4.2 and 8.0.46 |
-| Web app (Flask) | — | not started; `app/db.py` and `app/crypto.py` are ready for it |
+| Tests | `sql/run_all_tests.sh` (13 suites) | 262 automated checks + a simulator run, all passing on MySQL 8.4.2 and 8.0.46 |
+| Web app (Flask) | `app/web.py`, `app/templates/` | login, admin (people, vehicles, permits, dashboard), guard (scan, override, guest pass, alerts), owner vehicle list; still open: admin policies / gates / bans, owner history and codes, analyst page |
 | Scheduled events (FR13) | `sql/jobs.sql`, `sql/events.sql` | done; OVERSTAY and EXPIRED_PASS alerts, cleanup of expired codes, every minute (T1–T3, C12, R32) |
 | Indexes / benchmark | — | not started; the simulator can generate 10k / 100k gate events |
 
@@ -42,6 +42,8 @@ Passwords come from `.env` (never the repository).
 
 **Who is acting.** The backend runs `SET @app_user_id = <logged-in user>` on every request
 (`app/db.request_connection` does it and clears it afterwards, even on errors).
+Procedures run as `cf_definer`, a locked account with only the table rights they need
+(`procedures.sql`, test G3); views and triggers are still defined by root.
 Every procedure with a user parameter refuses a caller other than `@app_user_id`;
 audit triggers refuse application writes without it. Changes made outside the app
 (root maintenance, scheduled events) are recorded as the **system actor**, user 0,
@@ -177,8 +179,7 @@ The MySQL server must run in campus time: `time_zone = '+07:00'`.
 
 | Item | Status |
 |---|---|
-| Procedure definer | still `root`; a locked `cf_definer` account would be tighter (accepted risk for now) |
 | Analyst view names | to confirm with the reports owner |
 | Separate gate account (`cf_gate`) | not split; the simulator and guard web share `cf_guard` |
 | Indexes and EXPLAIN ANALYZE at 10k / 100k events | next step; simulator ready |
-| Flask web app | not started |
+| Flask web app | admin policies / gates / lanes / bans; owner history and codes; analyst page (logging in as ANALYST gives an error page until it exists). Login has no limit on failed attempts |
