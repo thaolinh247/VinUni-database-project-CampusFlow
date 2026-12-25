@@ -1,86 +1,161 @@
 {% extends "base.html" %}
 {% block content %}
-<h4 class="mb-3">Bảo vệ</h4>
-{% for msg in get_flashed_messages() %}<div class="alert alert-info">{{ msg }}</div>{% endfor %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <h4 class="mb-0">Bảo vệ</h4>
+  <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('guard_home') }}">Tải lại</a>
+</div>
+{% for msg in get_flashed_messages() %}<div class="alert alert-light border">{{ msg }}</div>{% endfor %}
+
+{% if result %}
+<div class="p-3 mb-3 rounded border {{ 'bg-primary text-white' if result.accepted else 'bg-white border-dark border-2' }}" role="status">
+  {% if result.error %}
+    <strong>Chưa gửi được.</strong> {{ result.error }}
+  {% elif result.accepted %}
+    <strong class="fs-5">CHO {{ 'VÀO' if result.entering else 'RA' }}</strong> &nbsp;{{ result.plate }}
+    {% if result.override %}(cho qua bằng tay, đã ghi cảnh báo){% endif %}
+  {% else %}
+    <strong class="fs-5">KHÔNG CHO {{ 'VÀO' if result.entering else 'RA' }}</strong> &nbsp;{{ result.plate }}
+    <div>{{ result.text }} <span class="text-muted small">{{ result.reason }}</span></div>
+  {% endif %}
+</div>
+{% endif %}
 
 <div class="row g-3 mb-4">
-  <div class="col-md-6">
-    <div class="bg-white p-3 border rounded">
+  <div class="col-lg-6">
+    <div class="bg-white p-3 border rounded h-100">
       <h6>Quẹt cổng</h6>
       <form method="post" action="{{ url_for('guard_gate') }}" class="row g-2">
-        <div class="col-7">
-          <select class="form-select" name="lane_id">
-            {% for l in lanes %}<option value="{{ l.lane_id }}">{{ l.gate_name }} / {{ l.lane_name }} ({{ l.direction }})</option>{% endfor %}
+        <input type="hidden" name="request_id" value="{{ request_id }}">
+        <div class="col-sm-6">
+          <label class="form-label small mb-1" for="lane">Làn</label>
+          <select class="form-select" id="lane" name="lane_id">
+            {% for l in lanes %}<option value="{{ l.lane_id }}" {{ 'selected' if l.lane_id|string == form.lane_id }}>{{ 'VÀO' if l.direction == 'IN' else 'RA' }}: {{ l.gate_name }} / {{ l.lane_name }}</option>{% endfor %}
           </select>
         </div>
-        <div class="col-5">
-          <select class="form-select" name="direction">
-            <option value="IN">Vào</option><option value="OUT">Ra</option>
-          </select>
+        <div class="col-sm-6">
+          <label class="form-label small mb-1" for="plate">Biển số</label>
+          <input class="form-control" id="plate" name="plate" value="{{ form.plate or '' }}" maxlength="20" autocomplete="off" required autofocus>
         </div>
-        <div class="col-6"><input class="form-control" name="plate" placeholder="Biển số" required></div>
-        <div class="col-6"><input class="form-control" name="card" placeholder="UID thẻ (nếu có)"></div>
-        <div class="col-6"><input class="form-control" name="code" placeholder="Mã QR (nếu có)"></div>
-        <div class="col-6"><button class="btn btn-primary w-100">Gửi</button></div>
+        <div class="col-sm-6">
+          <label class="form-label small mb-1" for="card">UID thẻ</label>
+          <input class="form-control" id="card" name="card" autocomplete="off">
+        </div>
+        <div class="col-sm-6">
+          <label class="form-label small mb-1" for="code">Mã QR</label>
+          <input class="form-control" id="code" name="code" autocomplete="off">
+        </div>
+        <div class="col-12"><button class="btn btn-primary w-100" name="action" value="scan">Quẹt</button></div>
+        <div class="col-12 form-text">Xe khách đã có vé thì chỉ cần biển số. Khi khách ra, đối chiếu người lái với tên trên vé.</div>
+        <div class="col-12">
+          <details {{ 'open' if result and not result.accepted }}>
+            <summary class="small">Cho qua bằng tay</summary>
+            <div class="input-group mt-2">
+              <input class="form-control" name="reason" maxlength="255" placeholder="Lý do, ví dụ: quên thẻ, đã xem giấy tờ xe" aria-label="Lý do">
+              <button class="btn btn-outline-dark" name="action" value="override">Cho qua</button>
+            </div>
+            <div class="form-text">Luôn được ghi lại kèm tên tài khoản của bạn. Lúc vào, xe vẫn phải có permit còn hạn.</div>
+          </details>
+        </div>
       </form>
     </div>
   </div>
 
-  <div class="col-md-6">
-    <div class="bg-white p-3 border rounded">
+  <div class="col-lg-6">
+    <div class="bg-white p-3 border rounded h-100">
       <h6>Cấp vé khách</h6>
       <form method="post" action="{{ url_for('guard_guest') }}" class="row g-2">
-        <div class="col-6"><input class="form-control" name="plate" placeholder="Biển số" required></div>
-        <div class="col-6">
-          <select class="form-select" name="vehicle_type_id">
+        <div class="col-sm-6">
+          <label class="form-label small mb-1" for="g_plate">Biển số</label>
+          <input class="form-control" id="g_plate" name="plate" maxlength="20" autocomplete="off" required>
+        </div>
+        <div class="col-sm-6">
+          <label class="form-label small mb-1" for="g_name">Tên khách</label>
+          <input class="form-control" id="g_name" name="visitor_name" maxlength="100" autocomplete="off" required>
+        </div>
+        <div class="col-sm-6">
+          <label class="form-label small mb-1" for="g_vtype">Loại xe</label>
+          <select class="form-select" id="g_vtype" name="vehicle_type_id">
             {% for t in vtypes %}<option value="{{ t.vehicle_type_id }}">{{ t.name }}</option>{% endfor %}
           </select>
         </div>
-        <div class="col-6">
-          <select class="form-select" name="person_type_id">
+        <div class="col-sm-6">
+          <label class="form-label small mb-1" for="g_type">Loại khách</label>
+          <select class="form-select" id="g_type" name="person_type_id">
             {% for t in gtypes %}<option value="{{ t.person_type_id }}">{{ t.name }}</option>{% endfor %}
           </select>
         </div>
-        <div class="col-6"><input class="form-control" name="visitor_name" placeholder="Tên khách" required></div>
-        <div class="col-6"><input class="form-control" name="phone" placeholder="Điện thoại (tùy chọn)"></div>
-        <div class="col-6"><input class="form-control" type="datetime-local" name="valid_until" required></div>
-        <div class="col-12"><button class="btn btn-primary w-100">Cấp vé</button></div>
+        <div class="col-sm-6">
+          <label class="form-label small mb-1" for="g_phone">Điện thoại (nếu có)</label>
+          <input class="form-control" id="g_phone" name="phone" autocomplete="off">
+        </div>
+        <div class="col-sm-6">
+          <label class="form-label small mb-1" for="g_until">Hạn vé</label>
+          <input class="form-control" id="g_until" type="datetime-local" name="valid_until" value="{{ default_until }}" required>
+        </div>
+        <div class="col-12"><button class="btn btn-outline-primary w-100">Cấp vé</button></div>
       </form>
     </div>
   </div>
 </div>
 
-<h6>Xe đang trong trường</h6>
-<table class="table table-sm table-bordered bg-white mb-4">
-  <thead class="table-light"><tr><th>Biển</th><th>Loại</th><th>Đối tượng</th><th>Căn cứ</th><th>Cổng vào</th></tr></thead>
-  <tbody>
-  {% for s in sessions %}
-    <tr><td>{{ s.plate_masked }}</td><td>{{ s.vehicle_type }}</td><td>{{ s.person_type }}</td>
-        <td>{{ s.authorization }}</td><td>{{ s.entry_gate }}</td></tr>
-  {% endfor %}
-  </tbody>
-</table>
-
-<h6>Cảnh báo chưa xử lý</h6>
-<table class="table table-sm table-bordered bg-white mb-4">
+<h6>Cảnh báo chưa xử lý ({{ alerts|length }})</h6>
+<div class="table-responsive mb-4">
+<table class="table table-sm bg-white border align-middle">
   <thead class="table-light"><tr><th>Loại</th><th>Biển</th><th>Lúc</th><th></th></tr></thead>
   <tbody>
   {% for a in alerts %}
-    <tr><td>{{ a.alert_type }}</td><td>{{ a.plate_masked or '' }}</td><td>{{ a.created_at }}</td>
-        <td><form method="post" action="{{ url_for('guard_resolve', aid=a.alert_id) }}">
-              <button class="btn btn-sm btn-outline-success">Xử lý</button></form></td></tr>
+    <tr><td>{{ a.alert_type }}</td><td>{{ a.plate_masked or '' }}</td><td>{{ a.created_at.strftime('%H:%M:%S %d/%m') }}</td>
+        <td class="text-end"><form method="post" action="{{ url_for('guard_resolve', aid=a.alert_id) }}">
+              <button class="btn btn-sm btn-outline-primary">Xử lý xong</button></form></td></tr>
+  {% else %}<tr><td colspan="4" class="text-muted">Không có</td></tr>
   {% endfor %}
   </tbody>
 </table>
+</div>
 
-<h6>Sự kiện gần đây</h6>
-<table class="table table-sm table-bordered bg-white">
-  <thead class="table-light"><tr><th>Giờ</th><th>Cổng</th><th>Biển</th><th>Chiều</th><th>Kết quả</th><th>Lý do</th></tr></thead>
+<h6>Xe đang trong trường ({{ sessions|length }})</h6>
+<div class="table-responsive mb-4">
+<table class="table table-sm bg-white border">
+  <thead class="table-light"><tr><th>Biển</th><th>Loại xe</th><th>Đối tượng</th><th>Vào bằng</th><th>Cổng vào</th><th>Đã ở</th></tr></thead>
+  <tbody>
+  {% for s in sessions %}
+    <tr><td>{{ s.plate_masked }}</td><td>{{ s.vehicle_type }}</td><td>{{ s.person_type }}</td><td>{{ s.credential }}</td>
+        <td>{{ s.entry_gate }}</td>
+        <td>{{ s.minutes_on_campus }} phút{% if s.max_dwell_minutes %} / {{ s.max_dwell_minutes }}{% endif %}
+            {% if s.overstaying %}<span class="badge text-bg-dark">Quá giờ</span>{% endif %}</td></tr>
+  {% else %}<tr><td colspan="6" class="text-muted">Không có</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+
+<h6>Vé khách còn hiệu lực</h6>
+<div class="table-responsive mb-4">
+<table class="table table-sm bg-white border">
+  <thead class="table-light"><tr><th>Biển</th><th>Tên khách</th><th>Loại</th><th>Hạn</th><th>Trong trường</th></tr></thead>
+  <tbody>
+  {% for g in passes %}
+    <tr><td>{{ g.plate_masked }}</td><td>{{ g.visitor_name }}</td><td>{{ g.person_type }}</td>
+        <td>{{ g.valid_until.strftime('%H:%M %d/%m') }}</td><td>{{ 'Có' if g.on_campus else 'Chưa vào / đã ra' }}</td></tr>
+  {% else %}<tr><td colspan="5" class="text-muted">Không có</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+
+<h6>20 lượt quẹt gần nhất</h6>
+<div class="table-responsive">
+<table class="table table-sm bg-white border">
+  <thead class="table-light"><tr><th>Giờ</th><th>Cổng</th><th>Biển</th><th>Chiều</th><th>Kết quả</th></tr></thead>
   <tbody>
   {% for e in events %}
-    <tr><td>{{ e.event_time }}</td><td>{{ e.gate_name }} / {{ e.lane_name }}</td><td>{{ e.plate_masked or '' }}</td>
-        <td>{{ e.direction }}</td><td>{{ e.result }}</td><td>{{ e.reject_reason or '' }}</td></tr>
+    <tr><td>{{ e.event_time.strftime('%H:%M:%S') }}</td><td>{{ e.gate_name }} / {{ e.lane_name }}</td><td>{{ e.plate_masked or '' }}</td>
+        <td>{{ 'Vào' if e.direction == 'IN' else 'Ra' }}</td>
+        <td>{% if e.result == 'ACCEPTED' %}Cho qua{% else %}Từ chối: {{ reasons.get(e.reject_reason, e.reject_reason) }}{% endif %}
+            {% if e.is_override %}<span class="text-muted small">(bằng tay: {{ e.override_reason }})</span>{% endif %}</td></tr>
+  {% else %}<tr><td colspan="5" class="text-muted">Không có</td></tr>
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endblock %}

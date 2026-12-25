@@ -39,6 +39,36 @@
 -- =====================================================================
 USE campusflow;
 
+-- ---------------------------------------------------------------------
+-- cf_definer owns every function and procedure of this file, jobs.sql and views.sql. They run
+-- with its rights, not the caller's and not root's: a mistake in one of them can reach only the
+-- tables and actions below. The account is locked, so nobody can log in with it. It can neither
+-- change the logs nor delete anything except a ban that has not started (sp_lift_blacklist).
+-- Views, triggers and fn_audit_actor stay with the account that loads the files (root).
+-- UPDATE is also what SELECT ... FOR UPDATE needs.
+-- ---------------------------------------------------------------------
+CREATE USER IF NOT EXISTS 'cf_definer'@'localhost' ACCOUNT LOCK;
+ALTER USER 'cf_definer'@'localhost' ACCOUNT LOCK;
+REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'cf_definer'@'localhost';
+GRANT EXECUTE ON campusflow.* TO 'cf_definer'@'localhost';                 -- they call each other
+GRANT SELECT ON campusflow.person_types    TO 'cf_definer'@'localhost';
+GRANT SELECT ON campusflow.persons         TO 'cf_definer'@'localhost';
+GRANT SELECT ON campusflow.app_users       TO 'cf_definer'@'localhost';
+GRANT SELECT ON campusflow.vehicle_types   TO 'cf_definer'@'localhost';
+GRANT SELECT ON campusflow.cards           TO 'cf_definer'@'localhost';
+GRANT SELECT ON campusflow.gates           TO 'cf_definer'@'localhost';
+GRANT SELECT ON campusflow.gate_lanes      TO 'cf_definer'@'localhost';
+GRANT SELECT ON campusflow.access_policies TO 'cf_definer'@'localhost';
+GRANT SELECT, INSERT, UPDATE ON campusflow.vehicles         TO 'cf_definer'@'localhost';
+GRANT SELECT, INSERT, UPDATE ON campusflow.permits          TO 'cf_definer'@'localhost';
+GRANT SELECT, INSERT, UPDATE ON campusflow.access_codes     TO 'cf_definer'@'localhost';
+GRANT SELECT, INSERT, UPDATE ON campusflow.guest_passes     TO 'cf_definer'@'localhost';
+GRANT SELECT, INSERT, UPDATE ON campusflow.parking_sessions TO 'cf_definer'@'localhost';
+GRANT SELECT, INSERT, UPDATE ON campusflow.alerts           TO 'cf_definer'@'localhost';
+GRANT SELECT, UPDATE, DELETE ON campusflow.blacklist        TO 'cf_definer'@'localhost';
+GRANT SELECT, INSERT ON campusflow.gate_events              TO 'cf_definer'@'localhost';
+GRANT INSERT ON campusflow.audit_logs                       TO 'cf_definer'@'localhost';
+
 DROP FUNCTION  IF EXISTS fn_user_has_role;
 DROP FUNCTION  IF EXISTS fn_is_app_actor;
 DROP PROCEDURE IF EXISTS sp_lock_vehicle_by_plate;
@@ -66,7 +96,7 @@ DELIMITER //
 -- ---------------------------------------------------------------------
 
 -- TRUE when user_id is an active account with this role whose person is ACTIVE.
-CREATE FUNCTION fn_user_has_role(p_user_id INT UNSIGNED, p_role VARCHAR(10))
+CREATE DEFINER = 'cf_definer'@'localhost' FUNCTION fn_user_has_role(p_user_id INT UNSIGNED, p_role VARCHAR(10))
 RETURNS BOOLEAN
 READS SQL DATA
 BEGIN
@@ -78,7 +108,7 @@ END//
 -- TRUE when the application declared this user as the caller of the request
 -- (SET @app_user_id = <logged-in user> on the connection; docs: security plan §3.4).
 -- Stops a backend bug from acting with another user's id.
-CREATE FUNCTION fn_is_app_actor(p_user_id INT UNSIGNED)
+CREATE DEFINER = 'cf_definer'@'localhost' FUNCTION fn_is_app_actor(p_user_id INT UNSIGNED)
 RETURNS BOOLEAN
 NOT DETERMINISTIC
 READS SQL DATA
@@ -91,7 +121,7 @@ END//
 -- would take index and row locks in the opposite order and can deadlock with a sale (test C11).
 -- If the row was retired while we waited (sale committed), look the plate up again: the
 -- new owner's row is the one to use. No row -> p_vehicle_id NULL, nothing locked.
-CREATE PROCEDURE sp_lock_vehicle_by_plate(IN p_plate_hmac BINARY(32),
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_lock_vehicle_by_plate(IN p_plate_hmac BINARY(32),
                                           OUT p_vehicle_id INT UNSIGNED,
                                           OUT p_owner_id INT UNSIGNED,
                                           OUT p_vehicle_type_id TINYINT UNSIGNED)
@@ -124,7 +154,7 @@ END//
 -- Override replaces only the credential check: blacklist, owner status, permit, open
 -- session and policy still apply (decision §9.12: blacklisted vehicles cannot be overridden).
 -- ---------------------------------------------------------------------
-CREATE PROCEDURE sp_gate_entry_core(
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_gate_entry_core(
   IN  p_request_id      VARCHAR(64),
   IN  p_lane_id         SMALLINT UNSIGNED,
   IN  p_plate_hmac      BINARY(32),          -- NULL = plate not read
@@ -420,7 +450,7 @@ END//
 --   reject REVOKED / SUSPENDED credentials (decision §9.10). A guard override lets the
 --   vehicle out whatever its credentials; with no open session it is only logged.
 -- ---------------------------------------------------------------------
-CREATE PROCEDURE sp_gate_exit_core(
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_gate_exit_core(
   IN  p_request_id      VARCHAR(64),
   IN  p_lane_id         SMALLINT UNSIGNED,
   IN  p_plate_hmac      BINARY(32),
@@ -663,7 +693,7 @@ END//
 
 -- Camera + reader at an IN lane. Give a card OR a code (card wins if both);
 -- neither = guest pass by plate (vehicles with no owner).
-CREATE PROCEDURE sp_entry(
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_entry(
   IN p_request_id VARCHAR(64), IN p_lane_id SMALLINT UNSIGNED, IN p_plate_hmac BINARY(32),
   IN p_card_uid_hmac BINARY(32), IN p_code_hmac BINARY(32),
   OUT p_result VARCHAR(10), OUT p_reject_reason VARCHAR(40), OUT p_session_id BIGINT UNSIGNED)
@@ -673,7 +703,7 @@ BEGIN
                           NULL, NULL, p_result, p_reject_reason, p_session_id);
 END//
 
-CREATE PROCEDURE sp_exit(
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_exit(
   IN p_request_id VARCHAR(64), IN p_lane_id SMALLINT UNSIGNED, IN p_plate_hmac BINARY(32),
   IN p_card_uid_hmac BINARY(32), IN p_code_hmac BINARY(32),
   OUT p_result VARCHAR(10), OUT p_reject_reason VARCHAR(40), OUT p_session_id BIGINT UNSIGNED)
@@ -685,7 +715,7 @@ END//
 
 -- Guard lets a registered vehicle in without a credential (valid permit still required;
 -- blacklist, open session and policy still checked). Raises MANUAL_OVERRIDE.
-CREATE PROCEDURE sp_guard_override_entry(
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_guard_override_entry(
   IN p_request_id VARCHAR(64), IN p_lane_id SMALLINT UNSIGNED, IN p_plate_hmac BINARY(32),
   IN p_guard_user_id INT UNSIGNED, IN p_override_reason VARCHAR(255),
   OUT p_result VARCHAR(10), OUT p_reject_reason VARCHAR(40), OUT p_session_id BIGINT UNSIGNED)
@@ -697,7 +727,7 @@ END//
 
 -- Guard lets a vehicle out whatever its credentials: closes the open session, or only
 -- logs the event if there is none. Raises MANUAL_OVERRIDE.
-CREATE PROCEDURE sp_guard_override_exit(
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_guard_override_exit(
   IN p_request_id VARCHAR(64), IN p_lane_id SMALLINT UNSIGNED, IN p_plate_hmac BINARY(32),
   IN p_guard_user_id INT UNSIGNED, IN p_override_reason VARCHAR(255),
   OUT p_result VARCHAR(10), OUT p_reject_reason VARCHAR(40), OUT p_session_id BIGINT UNSIGNED)
@@ -715,7 +745,7 @@ END//
 -- ENTRY: vehicle not on campus. EXIT: vehicle has an open session.
 -- Needs a permit valid now; for EXIT, also the permit used at entry still ACTIVE, because the
 -- exit checks that one (test R31). A valid code the vehicle already has is revoked (FR8).
-CREATE PROCEDURE sp_create_access_code(
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_create_access_code(
   IN  p_owner_user_id INT UNSIGNED,
   IN  p_vehicle_id    INT UNSIGNED,
   IN  p_code_type     VARCHAR(5),
@@ -787,7 +817,7 @@ END//
 
 -- The owner cancels a code. p_revoked = FALSE when the code was no longer valid
 -- (already used, revoked or locked): nothing to do, not an error.
-CREATE PROCEDURE sp_revoke_access_code(
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_revoke_access_code(
   IN  p_owner_user_id INT UNSIGNED,
   IN  p_code_id       INT UNSIGNED,
   OUT p_revoked       BOOLEAN)
@@ -834,7 +864,7 @@ END//
 -- Plate seen for the first time -> an ownerless vehicles row is created.
 -- Refused for: a vehicle with an owner, a banned plate, a vehicle already on campus.
 -- Unused ACTIVE passes of the vehicle are revoked, so the gate finds exactly one.
-CREATE PROCEDURE sp_issue_guest_pass(
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_issue_guest_pass(
   IN  p_guard_user_id     INT UNSIGNED,
   IN  p_plate_hmac        BINARY(32),
   IN  p_plate_enc         VARBINARY(255),
@@ -939,7 +969,7 @@ END//
 -- Issue or renew a permit. The vehicle row is locked first, so two admins issuing at
 -- once are serialized (test R27); trigger trg_permits_no_overlap_ins is the backstop.
 -- p_valid_from NULL = now. Renewal = p_valid_from at the old permit's valid_until.
-CREATE PROCEDURE sp_issue_permit(
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_issue_permit(
   IN  p_admin_user_id INT UNSIGNED,
   IN  p_vehicle_id    INT UNSIGNED,
   IN  p_valid_from    DATETIME,
@@ -986,7 +1016,7 @@ END//
 -- Register a guest (ownerless) vehicle to a person. Revokes its ACTIVE guest passes
 -- in the same transaction (assumption 9). Refused while the vehicle is on campus or its plate
 -- is banned (same rule as registration, transfer and guest passes).
-CREATE PROCEDURE sp_assign_owner(
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_assign_owner(
   IN p_admin_user_id INT UNSIGNED,
   IN p_vehicle_id    INT UNSIGNED,
   IN p_person_id     INT UNSIGNED)
@@ -1042,7 +1072,7 @@ END//
 
 -- Vehicle sale, in ONE transaction: refuse if on campus or banned; revoke ACTIVE /
 -- SUSPENDED permits and the valid code; retire the row; new row for the new owner.
-CREATE PROCEDURE sp_transfer_vehicle(
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_transfer_vehicle(
   IN  p_admin_user_id   INT UNSIGNED,
   IN  p_vehicle_id      INT UNSIGNED,
   IN  p_new_owner_id    INT UNSIGNED,
@@ -1128,7 +1158,7 @@ END//
 -- (guest) row goes through sp_assign_owner, an owned row through sp_transfer_vehicle.
 -- A banned plate cannot be registered (same rule as transfer and guest passes).
 -- Two concurrent registrations of one plate: UNIQUE(active_plate) lets one through.
-CREATE PROCEDURE sp_register_vehicle(
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_register_vehicle(
   IN  p_admin_user_id   INT UNSIGNED,
   IN  p_owner_person_id INT UNSIGNED,
   IN  p_vehicle_type_id TINYINT UNSIGNED,
@@ -1195,7 +1225,7 @@ END//
 -- REVOKED is final (issue a new permit instead). Open sessions are not closed: like any
 -- SUSPENDED / REVOKED credential, the permit is then refused on exit too, and a guard
 -- override lets the vehicle out (ERD: what is checked on entry and on exit).
-CREATE PROCEDURE sp_set_permit_status(
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_set_permit_status(
   IN p_admin_user_id INT UNSIGNED,
   IN p_permit_id     INT UNSIGNED,
   IN p_status        VARCHAR(10))
@@ -1248,7 +1278,7 @@ END//
 --   already over -> refused
 -- p_action returns 'DELETED' or 'ENDED'. Audit rows come from the blacklist triggers.
 -- Blacklist times are DATETIME(0), so "now" is NOW() (whole seconds), not NOW(3).
-CREATE PROCEDURE sp_lift_blacklist(
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_lift_blacklist(
   IN  p_admin_user_id INT UNSIGNED,
   IN  p_blacklist_id  INT UNSIGNED,
   OUT p_action        VARCHAR(10))
@@ -1294,7 +1324,7 @@ BEGIN
 END//
 
 -- Guard or admin marks an alert as handled. Only once: a resolved alert keeps its resolver.
-CREATE PROCEDURE sp_resolve_alert(
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_resolve_alert(
   IN p_user_id  INT UNSIGNED,
   IN p_alert_id BIGINT UNSIGNED)
 SQL SECURITY DEFINER

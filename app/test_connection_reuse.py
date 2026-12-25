@@ -1,5 +1,5 @@
 """Tests for app/db.py request_connection: a pooled connection never carries one request's
-user, transaction or unread rows into the next request.
+user, transaction or unread rows into the next request; and call_proc: retry after a lock error.
 
 Uses the setup account (root by default, app/config.py) with a pool of size 1, so every request reuses the
 same physical connection. Needs a database with schema, seed, procedures and triggers.
@@ -7,6 +7,8 @@ same physical connection. Needs a database with schema, seed, procedures and tri
 """
 import os
 import sys
+import threading
+import time
 import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -16,7 +18,7 @@ from mysql.connector import pooling  # noqa: E402
 import mysql.connector  # noqa: E402
 import db  # noqa: E402
 import config  # noqa: E402
-from proc_testlib import admin, connect, uid, q1  # noqa: E402
+from proc_testlib import MAIN_IN, admin, connect, registered, uid, q1  # noqa: E402
 
 TESTS, failures = [], []
 _user, _pw = config.setup_credentials()
@@ -146,6 +148,76 @@ def _():
             conn.close()
         except mysql.connector.Error:
             pass
+
+
+def entry_while_locked(hold):
+    """sp_entry while another connection holds the vehicle row for `hold` seconds; one lock wait
+    may last 1 second. Returns (result or error number, events logged, seconds)."""
+    c, holder, p = connect(), connect(), pool()
+    r = registered(c)
+    c.commit()
+    cur = holder.cursor()
+    cur.execute("SELECT 1 FROM vehicles WHERE vehicle_id = %s FOR UPDATE", (r.vehicle,)); cur.fetchall()
+    release = threading.Timer(hold, holder.rollback)
+    rid = uid('req')
+    t0 = time.time()
+    release.start()
+    try:
+        with db.request_connection(p, None) as conn:
+            k = conn.cursor(); k.execute("SET SESSION innodb_lock_wait_timeout = 1"); k.close()
+            conn.commit()
+            try:
+                got = db.call_proc(conn, 'sp_entry', (rid, MAIN_IN, r.plate, r.card, None, None, None, None))[0][5]
+            except mysql.connector.Error as e:
+                got = e.errno
+    finally:
+        seconds = time.time() - t0
+        release.join()
+    c.rollback()
+    n = q1(c, "SELECT COUNT(*) FROM gate_events WHERE request_id = %s", (rid,))
+    c.close(); cur.close(); holder.close()
+    return got, n, seconds
+
+
+@test('D1 lock wait timeout: the call is retried and succeeds once, with one logged event')
+def _():
+    got, n, seconds = entry_while_locked(1.5)
+    check((got, n) == ('ACCEPTED', 1), f'result {got}, {n} events')
+    check(seconds > 1, f'the first attempt did not time out ({seconds:.2f} s)')
+
+
+@test('D2 the lock never comes free: gives up after 3 attempts with the original error, nothing written')
+def _():
+    got, n, seconds = entry_while_locked(5)
+    check((got, n) == (1205, 0), f'result {got}, {n} events')
+    check(2.9 < seconds < 4.5, f'{seconds:.2f} s is not 3 attempts of 1 s')
+
+
+@test('D3 no retry for a refusal, nor inside a transaction the caller has open')
+def _():
+    calls = []
+
+    class Conn:                       # counts the calls; the errors are the connector's own
+        def __init__(self, errno, open_tx):
+            self.errno, self.in_transaction = errno, open_tx
+
+        def cursor(self):
+            return self
+
+        def callproc(self, proc, args):
+            calls.append(proc)
+            raise mysql.connector.Error(errno=self.errno, msg='x')
+
+        def close(self): pass
+        def rollback(self): pass
+
+    for errno, open_tx, want in ((1644, False, 1), (1213, True, 1), (1213, False, 3)):
+        calls.clear()
+        try:
+            db.call_proc(Conn(errno, open_tx), 'sp_x', ())
+        except mysql.connector.Error as e:
+            check(e.errno == errno, 'original error')
+        check(len(calls) == want, f'error {errno}, open transaction {open_tx}: {len(calls)} calls, want {want}')
 
 
 def main():

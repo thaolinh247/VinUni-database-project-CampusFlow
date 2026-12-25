@@ -1,9 +1,10 @@
 import os
+from urllib.parse import urlsplit
 
 import bcrypt
 from dotenv import load_dotenv
-from flask import Flask, render_template, request, session, redirect, url_for, flash
-from uuid import uuid4
+from flask import Flask, abort, render_template, request, session, redirect, url_for, flash
+from uuid import UUID, uuid4
 load_dotenv()          # đưa biến từ .env vào os.environ trước khi đọc
 import crypto
 KEYS = crypto.load_keys()
@@ -21,6 +22,27 @@ POOLS = db.make_pools({
 
 app = Flask(__name__)
 app.secret_key = os.environ["FLASK_SECRET_KEY"]
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"     # trang lạ gửi POST tới thì không kèm cookie
+
+
+@app.before_request
+def same_origin_only():
+    """Chống CSRF: mọi form POST phải đến từ chính trang này. Áp dụng cho mọi route, kể cả
+    route thêm sau, nên các template không cần token."""
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return
+    source = request.headers.get("Origin") or request.headers.get("Referer")
+    if source is not None and urlsplit(source).netloc != request.host:
+        abort(403)
+
+
+@app.after_request
+def no_store(response):
+    """Máy ở cổng dùng chung: đăng xuất rồi bấm Back không xem lại được trang cũ."""
+    if request.endpoint != "static":
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
 
 def check_password(password, pw_hash):
     try:
@@ -29,13 +51,19 @@ def check_password(password, pw_hash):
         return False
 
 
-def authenticate(username, password):
+def lookup_account(username):
+    """(user_id, role, password_hash) của tài khoản đang hoạt động, hoặc None."""
     with db.request_connection(POOLS["cf_auth"], None) as conn:
         _, rows = db.call_proc(conn, "sp_auth_lookup", (username,))
-    if not rows:
-        bcrypt.checkpw(password.encode(), DUMMY_HASH)
+    return rows[0] if rows else None
+
+
+def authenticate(username, password):
+    row = lookup_account(username)
+    if row is None:
+        check_password(password, DUMMY_HASH.decode())   # tốn thời gian như khi username có thật
         return None
-    user_id, role, pw_hash = rows[0]
+    user_id, role, pw_hash = row
     if check_password(password, pw_hash):
         return {"user_id": user_id, "role": role}
     return None
@@ -43,11 +71,12 @@ def authenticate(username, password):
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
-        user = authenticate(request.form.get("username", "").strip()[:50],
-                            request.form.get("password", ""))
+        username = request.form.get("username", "").strip()[:50]
+        user = authenticate(username, request.form.get("password", ""))
         if user:
             session.clear()
             session["user_id"] = user["user_id"]
+            session["username"] = username
             session["role"] = user["role"]         # GUARD / OWNER / ADMIN / ANALYST
             return redirect(url_for("dashboard"))
         flash("Sai tên đăng nhập hoặc mật khẩu")
@@ -55,14 +84,18 @@ def login():
 
 
 from functools import wraps
-from flask import abort
 
 def login_required(*roles):
-    """Chưa đăng nhập -> về /login. Sai vai trò -> 403."""
+    """Chưa đăng nhập -> về /login. Sai vai trò -> 403. Tài khoản bị khóa trong lúc đang đăng
+    nhập cũng về /login: hỏi lại database ở mỗi request."""
     def deco(f):
         @wraps(f)
         def wrapper(*args, **kwargs):
             if "user_id" not in session:
+                return redirect(url_for("login"))
+            account = lookup_account(session.get("username", ""))
+            if account is None or tuple(account[:2]) != (session["user_id"], session["role"]):
+                session.clear()
                 return redirect(url_for("login"))
             if roles and session["role"] not in roles:
                 abort(403)
@@ -148,8 +181,8 @@ def admin_persons():
                 conn.commit()          # bắt buộc: request_connection rollback khi thoát
                 cur.close()
             flash("Đã thêm người")
-        except MySQLError as e:
-            flash(f"Không thêm được: {e.msg}")
+        except (MySQLError, ValueError) as e:      # ValueError: số điện thoại sai dạng
+            flash(f"Không thêm được: {getattr(e, 'msg', e)}")
         return redirect(url_for("admin_persons"))
 
     with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
@@ -292,7 +325,7 @@ def admin_vehicle_owner(vid):
         abort(404)
     return render_template("admin/vehicle_owner.html", v=v, people=people)
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 @app.route("/admin/permits", methods=["GET", "POST"])
 @login_required("ADMIN")
@@ -344,70 +377,158 @@ def admin_permit_status(pid):
         flash(f"Không đổi được: {e.msg}")
     return redirect(url_for("admin_permits"))
 
+# ---------------------------------------------------------------- Bảo vệ
+
+REASONS = {      # reject_reason của các procedure cổng -> câu bảo vệ đọc được
+    "WRONG_DIRECTION": "Sai chiều làn",
+    "GATE_INACTIVE": "Cổng đang đóng",
+    "LANE_INACTIVE": "Làn đang đóng",
+    "BLACKLISTED": "Biển số đang bị cấm",
+    "UNKNOWN_VEHICLE": "Xe chưa có trong hệ thống. Xe khách thì cấp vé trước",
+    "DUPLICATE_ENTRY": "Xe này đang ở trong trường. Nếu xe đã ra mà chưa ghi nhận, cho ra bằng tay rồi quẹt vào lại",
+    "NO_OPEN_SESSION": "Không thấy lượt vào của xe này",
+    "NO_CREDENTIAL": "Chưa có thẻ, mã hoặc vé khách",
+    "UNKNOWN_CARD": "Thẻ không có trong hệ thống",
+    "CARD_INVALID": "Thẻ bị khóa hoặc không phải của chủ xe",
+    "OWNER_INACTIVE": "Chủ xe đã ngừng hoạt động",
+    "PERMIT_INVALID": "Permit hết hạn, bị khóa hoặc chưa có",
+    "PASS_INVALID": "Vé khách hết hạn, đã dùng hoặc bị thu hồi",
+    "POLICY_DENY": "Quy định giờ/cổng không cho vào lúc này",
+    "UNKNOWN_CODE": "Mã không tồn tại",
+    "CODE_MISMATCH": "Mã này của xe khác",
+    "CODE_WRONG_TYPE": "Sai loại mã (mã vào dùng để ra, hoặc ngược lại)",
+    "CODE_USED": "Mã đã dùng rồi",
+    "CODE_REVOKED": "Mã đã bị hủy",
+    "CODE_EXPIRED": "Mã đã hết hạn",
+    "CREDENTIAL_MISMATCH": "Mã không thuộc lượt gửi này",
+    "REQUEST_CONFLICT": "Yêu cầu bị trùng mã. Bấm Quẹt lại",
+}
+
+
+class FormError(ValueError):
+    """Người dùng nhập sai; câu báo lỗi hiện nguyên văn."""
+
+
+def error_text(e):
+    """Câu báo lỗi cho người dùng. Procedure từ chối (45000) thì hiện lý do; lỗi khác của
+    MySQL chỉ ghi log, không đưa tên bảng / ràng buộc ra trang web."""
+    if isinstance(e, FormError):
+        return str(e)
+    if isinstance(e, MySQLError) and e.sqlstate == "45000":
+        return e.msg
+    app.logger.error("request failed", exc_info=e)
+    return "Hệ thống đang bận hoặc dữ liệu không hợp lệ, thử lại"
+
+
+def read_field(name, convert, message):
+    try:
+        return convert(request.form.get(name, "").strip())
+    except ValueError:
+        raise FormError(message) from None
+
+
+def read_plate():
+    return read_field("plate", crypto.normalize_plate, "Biển số không đúng dạng, ví dụ 29X1-000.01")
+
+
+def guard_page(result=None, form=None):
+    with db.request_connection(POOLS["cf_guard"], session["user_id"]) as conn:
+        cur = conn.cursor(dictionary=True)
+        data = {}
+        for name, sql in {
+            "lanes": "SELECT * FROM v_guard_lanes ORDER BY gate_name, direction, lane_name",
+            "sessions": "SELECT * FROM v_guard_open_sessions ORDER BY overstaying DESC, session_id DESC LIMIT 50",
+            "events": "SELECT * FROM v_guard_recent_events ORDER BY event_id DESC LIMIT 20",
+            "alerts": "SELECT * FROM v_guard_open_alerts ORDER BY alert_id DESC LIMIT 50",
+            "passes": "SELECT * FROM v_guard_active_guest_passes ORDER BY on_campus DESC, guest_pass_id DESC LIMIT 50",
+            "gtypes": "SELECT * FROM v_guard_guest_types ORDER BY person_type_id",
+            "vtypes": "SELECT * FROM v_guard_vehicle_types ORDER BY vehicle_type_id",
+        }.items():
+            cur.execute(sql)
+            data[name] = cur.fetchall()
+        cur.close()
+    # Mỗi lần mở trang có một request_id mới. Bấm đúp hay F5 gửi lại cùng id, nên database trả
+    # lại kết quả cũ chứ không ghi thêm lượt nào (FR6).
+    return render_template("guard/home.html", result=result, form=form or {}, reasons=REASONS,
+                           request_id=uuid4().hex,
+                           default_until=(datetime.now() + timedelta(hours=8)).strftime("%Y-%m-%dT%H:%M"),
+                           **data)
+
+
 @app.route("/guard")
 @login_required("GUARD")
 def guard_home():
-    with db.request_connection(POOLS["cf_guard"], session["user_id"]) as conn:
-        cur = conn.cursor(dictionary=True)
-        cur.execute("SELECT lane_id, gate_name, lane_name, direction FROM v_guard_lanes "
-                    "ORDER BY gate_name, lane_name")
-        lanes = cur.fetchall()
-        cur.execute("SELECT * FROM v_guard_open_sessions ORDER BY session_id DESC LIMIT 50")
-        sessions = cur.fetchall()
-        cur.execute("SELECT * FROM v_guard_recent_events ORDER BY event_id DESC LIMIT 20")
-        events = cur.fetchall()
-        cur.execute("SELECT * FROM v_guard_open_alerts ORDER BY alert_id DESC")
-        alerts = cur.fetchall()
-        cur.execute("SELECT * FROM v_guard_guest_types")
-        gtypes = cur.fetchall()
-        cur.execute("SELECT * FROM v_guard_vehicle_types")
-        vtypes = cur.fetchall()
-        cur.close()
-    return render_template("guard/home.html", lanes=lanes, sessions=sessions, events=events,
-                           alerts=alerts, gtypes=gtypes, vtypes=vtypes)
+    return guard_page()
 
 
 @app.route("/guard/gate", methods=["POST"])
 @login_required("GUARD")
 def guard_gate():
+    """Quẹt vào / ra, hoặc cho qua bằng tay (override). Chiều vào / ra lấy theo làn."""
+    form = request.form
+    user = session["user_id"]
     try:
-        lane = int(request.form["lane_id"])
-        ph = crypto.plate_hmac(KEYS, crypto.normalize_plate(request.form["plate"]))
-        card = request.form.get("card", "").strip()
-        code = request.form.get("code", "").strip()
-        ch = crypto.card_hmac(KEYS, crypto.normalize_card_uid(card)) if card else None
-        kh = crypto.code_hmac(KEYS, code) if code else None
-        proc = "sp_entry" if request.form["direction"] == "IN" else "sp_exit"
-        with db.request_connection(POOLS["cf_guard"], session["user_id"]) as conn:
-            out, _ = db.call_proc(conn, proc, (uuid4().hex, lane, ph, ch, kh, None, None, None))
-        # out[5] = result, out[6] = reject_reason, out[7] = session_id
-        msg = f"{proc}: {out[5]}"
-        if out[6]:
-            msg += f" ({out[6]})"
-        flash(msg + f", phiên {out[7]}")
-    except Exception as e:           # gồm MySQLError và InvalidValue của crypto
-        flash(f"Lỗi: {getattr(e, 'msg', e)}")
-    return redirect(url_for("guard_home"))
+        lane_id = read_field("lane_id", int, "Chưa chọn làn")
+        rid = read_field("request_id", lambda s: UUID(hex=s).hex, "Tải lại trang rồi thử lại")
+        plate = read_plate()
+        card = code = None
+        override = form.get("action") == "override"
+        reason = form.get("reason", "").strip()[:255]
+        if override and not reason:
+            raise FormError("Cho qua bằng tay thì phải ghi lý do")
+        if not override:
+            if form.get("card", "").strip():
+                card = read_field("card", lambda s: crypto.card_hmac(KEYS, s), "UID thẻ không đúng dạng")
+            if form.get("code", "").strip():
+                code = crypto.code_hmac(KEYS, form["code"].strip())
+        with db.request_connection(POOLS["cf_guard"], user) as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT direction FROM v_guard_lanes WHERE lane_id = %s", (lane_id,))
+            lane = cur.fetchone()
+            cur.close()
+            conn.rollback()                  # đóng transaction đọc, để call_proc được thử lại
+            if lane is None:
+                raise FormError("Làn này không hoạt động")
+            entering = lane[0] == "IN"
+            ph = crypto.plate_hmac(KEYS, plate)
+            if override:
+                proc = "sp_guard_override_entry" if entering else "sp_guard_override_exit"
+                args = (rid, lane_id, ph, user, reason, None, None, None)
+            else:
+                proc = "sp_entry" if entering else "sp_exit"
+                args = (rid, lane_id, ph, card, code, None, None, None)
+            out, _ = db.call_proc(conn, proc, args)
+        accepted = out[5] == "ACCEPTED"
+        result = {"accepted": accepted, "entering": entering, "override": override,
+                  "plate": crypto.mask_plate(plate), "reason": out[6],
+                  "text": None if accepted else REASONS.get(out[6], out[6])}
+    except (FormError, MySQLError) as e:
+        result = {"error": error_text(e)}
+        accepted = False
+    # Bị từ chối thì giữ lại biển số để bảo vệ thử cách khác, không giữ thẻ và mã.
+    keep = {"lane_id": form.get("lane_id", ""), "plate": "" if accepted else form.get("plate", "")[:20]}
+    return guard_page(result, keep)
 
 
 @app.route("/guard/guest", methods=["POST"])
 @login_required("GUARD")
 def guard_guest():
     try:
-        plate = crypto.normalize_plate(request.form["plate"])
-        ph, pe, pm = crypto.plate_columns(KEYS, plate)
-        phone = request.form.get("phone", "").strip()
-        phone_blob = (crypto.phone_enc(KEYS, phone, "guest_passes.visitor_phone_enc")
-                      if phone else None)
-        until = datetime.fromisoformat(request.form["valid_until"])
+        ph, pe, pm = crypto.plate_columns(KEYS, read_plate())
+        name = request.form.get("visitor_name", "").strip()[:100]
+        phone = None
+        if request.form.get("phone", "").strip():
+            phone = read_field("phone", lambda s: crypto.phone_enc(KEYS, s, "guest_passes.visitor_phone_enc"),
+                               "Số điện thoại không đúng dạng")
+        until = read_field("valid_until", datetime.fromisoformat, "Chưa chọn hạn vé")
+        vtype = read_field("vehicle_type_id", int, "Chưa chọn loại xe")
+        gtype = read_field("person_type_id", int, "Chưa chọn loại khách")
         with db.request_connection(POOLS["cf_guard"], session["user_id"]) as conn:
-            out, _ = db.call_proc(conn, "sp_issue_guest_pass", (
-                session["user_id"], ph, pe, pm, int(request.form["vehicle_type_id"]),
-                int(request.form["person_type_id"]), request.form["visitor_name"].strip()[:100],
-                phone_blob, until, None, None))
-        flash(f"Đã cấp vé khách {out[9]} cho xe {pm}")
-    except Exception as e:
-        flash(f"Không cấp được vé: {getattr(e, 'msg', e)}")
+            db.call_proc(conn, "sp_issue_guest_pass",
+                         (session["user_id"], ph, pe, pm, vtype, gtype, name, phone, until, None, None))
+        flash(f"Đã cấp vé cho {name}, xe {pm}, tới {until:%H:%M %d/%m}")
+    except (FormError, MySQLError) as e:
+        flash(f"Không cấp được vé: {error_text(e)}")
     return redirect(url_for("guard_home"))
 
 
@@ -418,9 +539,11 @@ def guard_resolve(aid):
         with db.request_connection(POOLS["cf_guard"], session["user_id"]) as conn:
             db.call_proc(conn, "sp_resolve_alert", (session["user_id"], aid))
         flash("Đã xử lý cảnh báo")
-    except Exception as e:
-        flash(f"Không xử lý được: {getattr(e, 'msg', e)}")
+    except MySQLError as e:
+        flash(f"Không xử lý được: {error_text(e)}")
     return redirect(url_for("guard_home"))
 
+
 if __name__ == "__main__":
-    app.run(debug=True)
+    # Trang debug của Flask cho chạy code trên máy chủ: chỉ bật khi lập trình (FLASK_DEBUG=1)
+    app.run(debug=os.environ.get("FLASK_DEBUG") == "1")
