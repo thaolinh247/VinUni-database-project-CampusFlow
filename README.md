@@ -265,10 +265,10 @@ python3 sql/to_dbml.py      # docs/erd/campusflow.dbml
 
 | Member | Role | Responsibilities |
 |---|---|---|
-| Nguyen Minh Quyen | Database Architect | Requirements, ERD, normalization, DDL, entry/exit stored procedures |
-| Huynh Le Hoang Ngoc | Security & Testing | MySQL roles and grants, hashing and encryption, triggers, gate simulator, integrity and concurrency tests |
+| Nguyen Minh Quyen | Database Architect | Requirements, ERD, normalization, DDL, entry/exit stored procedures, scheduled events, owner pages |
+| Huynh Le Hoang Ngoc | Security & Testing | MySQL roles and grants, hashing and encryption, triggers, gate simulator, guard pages, security tests |
 | Pham Thao Linh | Analytics & Performance | Synthetic data, views, window-function reports, indexing, `EXPLAIN` benchmarks |
-| Le Hai Ngoc | Web Developer | Flask backend, role-based login, CRUD pages, owner pages, dashboard |
+| Le Hai Ngoc | Web Developer | Flask backend, role-based login, admin CRUD pages, dashboards |
 
 ---
 
@@ -280,9 +280,9 @@ python3 sql/to_dbml.py      # docs/erd/campusflow.dbml
 | Dec 14 – Dec 17 | Requirements & conceptual design | Confirm current gate rules with security staff, define business rules, draft the ERD |
 | Fri, Dec 18 | Peer review | Review other teams' proposals, collect feedback on ours |
 | Dec 18 – Dec 24 | Logical & physical design, core implementation | Normalize the schema, write the DDL and seed data, implement the entry/exit procedures, access codes and guest passes, write integrity and concurrency tests alongside each procedure, set up roles and grants, build the gate simulator and the Flask skeleton |
-| Fri, Dec 25 | Design document submission | ERD, DDL scripts, task division |
-| Dec 25 – Dec 26 | Finishing & performance | Finalize triggers and scheduled events, views and reports, indexing benchmarks (10k and 100k events), dashboard, demo rehearsal |
-| Sun, Dec 27 | Final submission | Report (PDF), slides (PDF), final code on GitHub |
-| Mon, Dec 28 | Final presentation | 10–15 minute demo: CRUD, gate scenarios, concurrency, reports, admin functions |
+| Dec 25 – Dec 31 | Finishing & performance | Finalize triggers and scheduled events, views and reports, indexing benchmarks (10k and 100k events), dashboard, demo rehearsal |
+| Mon, Dec 28 | Design document submission | ERD, DDL scripts, task division |
+| Fri, Jan 1 | Final submission | Report (PDF), slides (PDF), final code on GitHub |
+| Fri, Jan 8 | Final presentation | 10–15 minute demo: CRUD, gate scenarios, concurrency, reports, admin functions |
 
 Stretch goals, only if the core is finished: 1M-event benchmark, partitioned gate events, automated data retention.
