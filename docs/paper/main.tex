@@ -75,8 +75,13 @@ Pham Thao Linh & V202502127 \\
 \vspace{1.5cm}
 \textbf{Instructor:} Prof.\ Le Duy Dung\par}
 \vfill
-{\large 25 December 2026\par}
+{\large 28 December 2026\par}
 \end{titlepage}
+
+\pagenumbering{roman}
+\tableofcontents
+\clearpage
+\pagenumbering{arabic}
 
 \section{Overview}
 
@@ -454,7 +459,7 @@ Login & \texttt{sp\_\allowbreak{}auth\_\allowbreak{}lookup} & Return the passwor
 
 \textbf{Policy edits.} The rule of a policy may be edited only until a session has used it. The entry procedure reads the matching policies with \texttt{FOR SHARE}~\cite{mysql-locking}, so it waits for an uncommitted edit, and an edit waits for an uncommitted entry and is then refused by the freeze trigger. Without this lock, a session could store a time limit that its policy no longer has.
 
-\textbf{Deadlocks and retry.} This order reduces the risk of deadlocks but does not exclude them, because foreign-key and unique-key checks also take locks. Every procedure that writes has an exit handler that rolls back the entire transaction and re-signals the error, so a failed call leaves no partial changes. The caller should then retry the whole call on errors 1213 (deadlock) and 1205 (lock-wait timeout) a bounded number of times, for example three, with a short random back-off and the same \texttt{request\_\allowbreak{}id}. If the first attempt had in fact committed, the retry returns its original result (Section~\ref{sec:idem}). InnoDB rolls back only the last statement on a lock-wait timeout by default~\cite{mysql-errors}, which is why the handler rolls back explicitly. Business rejections are not retried, and \texttt{REQUEST\_\allowbreak{}CONFLICT} needs a new id. Only gate requests carry an id: if the connection is lost during another procedure, the application must check whether the change took effect before calling again. This retry is not yet implemented.
+\textbf{Deadlocks and retry.} This order reduces the risk of deadlocks but does not exclude them, because foreign-key and unique-key checks also take locks. Every procedure that writes has an exit handler that rolls back the entire transaction and re-signals the error, so a failed call leaves no partial changes. The connection module of the web application (\texttt{app/db.py}) then retries the whole call on errors 1213 (deadlock) and 1205 (lock-wait timeout), at most three attempts in all, after a short random pause and with the same arguments, so a gate request keeps its \texttt{request\_id}. It does not retry inside a transaction that the caller has already opened, because the rollback would discard the caller's own statements. If the first attempt had in fact committed, the retry returns its original result (Section~\ref{sec:idem}). InnoDB rolls back only the last statement on a lock-wait timeout by default~\cite{mysql-errors}, which is why the handler rolls back explicitly. Business rejections are not retried, and \texttt{REQUEST\_\allowbreak{}CONFLICT} needs a new id. Only gate requests carry an id: if the connection is lost during another procedure, the application must check whether the change took effect before calling again.
 
 \subsection{Access code lifecycle}\label{sec:codes}
 
@@ -557,11 +562,13 @@ Telephone number & \texttt{phone\_\allowbreak{}enc}, \texttt{visitor\_\allowbrea
 
 \textbf{Passwords and statements.} The database stores only the bcrypt hash of a web password, computed in the application. The application modules pass values as query parameters, never by building SQL text from user input.
 
-\textbf{Known limits.} Procedures and views are defined by root rather than by a locked account with only the privileges they need, and gate devices and guard web pages share the account \texttt{cf\_\allowbreak{}guard}.
+\textbf{Procedure owner.} All stored procedures run as \texttt{cf\_definer}, a locked account that nobody can log in with. It holds only the table privileges the procedures need: it cannot change or delete log rows, and the only rows it can delete are bans.
+
+\textbf{Known limits.} Views and triggers are still defined by root, and gate devices and guard web pages share the account \texttt{cf\_guard}.
 
 \section{Testing}
 
-Eleven automated suites with 244 checks, followed by a run of the gate simulator, all pass on the target release line (MySQL 8.4.2) and also on MySQL 8.0.46 (Table~\ref{tab:tests}). The script \texttt{run\_\allowbreak{}all\_\allowbreak{}tests.\allowbreak{}sh} rebuilds the database, runs everything and stops with an error code at the first suite that fails. A check is one SQL statement in the first suite, one race scenario in the two concurrency suites, and one test case elsewhere.
+Twelve automated suites with 262 checks, followed by a run of the gate simulator, all pass on the target release line (MySQL 8.4.2) and also on MySQL 8.0.46 (Table~\ref{tab:tests}). The script \texttt{run\_\allowbreak{}all\_\allowbreak{}tests.\allowbreak{}sh} rebuilds the database, runs everything and stops with an error code at the first suite that fails. A check is one SQL statement in the first suite, one race scenario in the two concurrency suites, and one test case elsewhere.
 
 \begin{table}[htbp]\centering\small
 \caption{Test suites and results (identical on MySQL 8.4.2 and 8.0.46).}\label{tab:tests}
@@ -577,10 +584,11 @@ Audit and triggers & Append-only logs, audit actor and content, protected column
 Admin procedures & Vehicle registration, banned plates, permit status, audit of a sale, lifting a ban, resolving an alert & 17 \\
 Caller identity & User-specific procedures refuse other callers, also on a replay, and change nothing & 7 \\
 Owner isolation & Owners see only their own vehicles, history and codes & 8 \\
-Least privilege & Exact grants per role, and real logins with the five accounts & 9 \\
-Connection reuse & No user or unfinished transaction leaks to the next request & 6 \\
+Least privilege & Exact grants per role, and real logins with the five accounts; procedures run as the locked account \texttt{cf\_definer} & 10 \\
+Web application & Login, roles, cross-site requests, escaping of user text, guard pages & 14 \\
+Connection reuse and retry & No user or unfinished transaction leaks to the next request; bounded retry after a deadlock or lock-wait timeout & 9 \\
 Encryption & Keys, normalization, digests, tampering, key rotation & 12 \\
-\textbf{Total} &  & \textbf{244} \\
+\textbf{Total} &  & \textbf{262} \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -622,10 +630,10 @@ Table~\ref{tab:tasks} gives each member's responsibilities. Table~\ref{tab:statu
 \toprule
 \textbf{Member} & \textbf{Role} & \textbf{Responsibilities} \\
 \midrule
-Nguyen Minh Quyen & Database Architect & Requirements, ERD, normalization, DDL and integrity triggers; stored procedures for entry, exit, access codes, guest passes, permits and vehicle transfer; constraint, procedure and concurrency tests \\
-Huynh Le Hoang Ngoc & Security \& Testing & Role accounts and privileges, audit and protection triggers, role-specific views and owner procedures; procedures for registration, permit status, bans and alerts; encryption and connection modules; gate simulator; security tests \\
-Pham Thao Linh & Analytics \& Performance & Seed and synthetic data, analytical views and window-function reports, index selection and EXPLAIN benchmarks \\
-Le Hai Ngoc & Web Developer & Flask backend, role-based login, management and owner pages, monitoring dashboard \\
+Nguyen Minh Quyen & Database Architect & Requirements, ERD, normalization and DDL; procedures for entry, exit, codes, passes, permits and sales; scheduled events; owner web pages; constraint and concurrency tests \\
+Huynh Le Hoang Ngoc & Security \& Testing & Role accounts, privileges, role views and audit triggers; registration, ban and alert procedures; encryption; gate simulator; guard web pages; security tests \\
+Pham Thao Linh & Analytics \& Performance & Analytical views; synthetic data of 10,000 and 100,000 gate events; traffic, peak-hour, dwell-time, cross-gate and delivery reports; index selection and EXPLAIN benchmarks \\
+Le Hai Ngoc & Web Developer & Flask application and role-based login; administration pages for people, vehicles, permits, policies, gates and bans; charts and dashboards for administrators and analysts \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -642,8 +650,8 @@ FR10 & Admin procedures, column-level grants & Admin, audit and privilege suites
 FR11 & Owner procedures & Owner isolation suite \\
 FR12 & Guard and analyst views & Privilege suite (access only) \\
 FR13 & Views; expired pass detected at exit; two scheduled jobs, run every minute & Procedure and concurrency suites \\
-FR14, FR15 & Analyst views, SQL reports & --- \\
-FR16 & Role accounts, login lookup & Privilege suite \\
+FR14, FR15 & Analyst views, SQL reports & Not yet tested \\
+FR16 & Role accounts, login lookup, web login & Privilege and web suites \\
 \bottomrule
 \end{tabular}
 \end{table}
