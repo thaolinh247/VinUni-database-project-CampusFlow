@@ -49,7 +49,7 @@ The campus already uses license plate recognition (LPR) cameras. This project do
 
 **Entity management (web)**
 
-- FR10. Create, search (with filtering and sorting) and update persons, vehicles, access policies, permits, gates, lanes and blacklist entries. Records with history are deactivated, retired or revoked instead of deleted; only unused policies and bans that have not started can be deleted. All queries use parameterized SQL.
+- FR10. Create and search (with filtering and sorting) persons, vehicles, access policies, permits, gates, lanes and blacklist entries, and update them where the business rules allow. A vehicle changes only when a guest vehicle is given an owner or when it is sold, and it is retired only through a sale. Records with history are deactivated, retired or revoked instead of deleted; only unused policies and bans that have not started can be deleted. All queries use parameterized SQL.
 - FR11. Let owners view their vehicle's entry/exit history and manage their access codes.
 
 **Monitoring and analytics**
@@ -141,17 +141,23 @@ Relationships (summary):
 │   ├── ERD_schema.md          # relational schema (generated), constraints, rules, normalization
 │   ├── ERD_giai_thich.md      # ERD explanation (Vietnamese)
 │   ├── test_plan.md           # procedure-level and security test plan
+│   ├── benchmark/             # report queries before / after indexes.sql, at 10k and 100k gate events
 │   └── erd/
 │       ├── campusflow_physical_erd.png
 │       ├── campusflow.dbml    # for dbdiagram.io
 │       └── figures/           # ERD figures of the design document (PDF) and the scripts that draw them
 ├── app/
 │   ├── crypto.py              # HMAC-SHA256 lookups, AES-256-GCM *_enc values, plate masking, keys from env
-│   ├── db.py                  # one pool per MySQL account; per-request @app_user_id and cleanup
+│   ├── db.py                  # one pool per MySQL account; per-request @app_user_id and cleanup; retry on deadlock
+│   ├── web.py                 # Flask pages: login, admin, guard, owner
+│   ├── templates/
+│   ├── test_web.py            # guard pages and web security (login, roles, CSRF, XSS)
 │   ├── test_crypto.py
 │   └── test_connection_reuse.py
 ├── sim/
-│   └── gate_simulator.py      # multi-threaded gate requests through the gate procedures
+│   ├── gate_simulator.py      # multi-threaded gate requests through the gate procedures
+│   ├── generate_history.py    # synthetic history of 10k / 100k gate events for reports and benchmarks
+│   └── benchmark.py           # EXPLAIN ANALYZE of the report queries, saved in docs/benchmark/
 └── sql/
     ├── schema.sql             # DDL + integrity triggers (drops and recreates `campusflow`)
     ├── seed_minimal.sql       # lookup data, gates, lanes, access policies
@@ -161,6 +167,7 @@ Relationships (summary):
     ├── events.sql             # runs the jobs every minute
     ├── triggers.sql           # system actor, append-only logs, locked columns, audit_logs
     ├── views.sql              # guard / analyst views, owner read procedures, login lookup
+    ├── indexes.sql            # indexes for the report queries, loaded after the data
     ├── roles.sql              # MySQL roles r_guard, r_owner, r_admin, r_analyst, r_auth and their grants
     ├── create_accounts.py     # creates the cf_* login accounts from .env and gives each its role
     ├── seed_demo.py          # demo accounts, vehicles, cards, permits and guest passes
@@ -208,24 +215,39 @@ mysql -u root -p campusflow < sql/events.sql   # runs the jobs every minute; lea
 # Optional: demo data (5 web accounts, vehicles, cards, permits, guest passes; CF_DEMO_PASSWORD in .env).
 python3 sql/seed_demo.py
 
+# Indexes for the report queries. Run once per rebuild, after loading data.
+mysql -u root -p campusflow < sql/indexes.sql
+
 # 2. All tests (drops and rebuilds `campusflow`; replaces the cf_* accounts, then restores them from .env)
 MYSQL="mysql -u root -p" bash sql/run_all_tests.sh
-#    The rebuilt database has no events and no demo data. Load both again before a demo,
-#    or no OVERSTAY / EXPIRED_PASS alert will appear by itself:
+#    The rebuilt database has no events, no demo data and no report indexes. Load them again before
+#    a demo; without the events, no OVERSTAY / EXPIRED_PASS alert will appear by itself:
 mysql -u root -p campusflow < sql/events.sql
 python3 sql/seed_demo.py
+mysql -u root -p campusflow < sql/indexes.sql
 #    Check: this must list ev_session_alerts and ev_revoke_expired_codes.
 mysql -u root -p -e "SHOW EVENTS FROM campusflow"
 
-# 3. Gate simulator (keys from .env; --ephemeral-keys for throwaway keys)
+# 3. Web app: http://127.0.0.1:5000 (needs FLASK_SECRET_KEY in .env and the accounts of step 1).
+#    FLASK_DEBUG=1 turns on reload and the debugger, for development only.
+python3 app/web.py
+
+# 4. Gate simulator (keys from .env; --ephemeral-keys for throwaway keys)
 python3 sim/gate_simulator.py --vehicles 200 --guests 40 --requests 10000 --threads 8
+
+# 5. Benchmark of the report queries. Needs a freshly built database: the SQL files of step 1 up to
+#    roles.sql, without events, demo data or indexes. Use --events 100000 and *_100k for the larger run.
+python3 sim/generate_history.py --events 10000
+python3 sim/benchmark.py before_10k
+mysql -u root -p campusflow < sql/indexes.sql
+python3 sim/benchmark.py after_10k
 ```
 
 `--seed N` repeats the same plates and cards, so with the keys from `.env` a second run with the same seed needs a clean database (step 1 again); otherwise it stops with a `Duplicate entry` error. Without `--seed`, or with `--ephemeral-keys`, no reset is needed.
 
 The MySQL server must run in campus local time (`time_zone = '+07:00'`, see the conventions in `schema.sql`); access policies compare `NOW()` with local opening hours.
 
-To run one suite by hand, rebuild with step 1, then `python3 sql/run_tests.py sql/test_constraints.sql`, `python3 sql/test_concurrency_db.py`, or any of the other `test_*.py` files (suites 3-10 in `run_all_tests.sh` can share one database).
+To run one suite by hand, rebuild with step 1, then `python3 sql/run_tests.py sql/test_constraints.sql`, `python3 sql/test_concurrency_db.py`, or any of the other `test_*.py` files (suites 3-11 in `run_all_tests.sh` can share one database).
 
 Connection settings for every script, test and the simulator live in one place, `app/config.py`: it reads `CF_DB_HOST` / `CF_DB_PORT` or `CF_DB_SOCKET` and `CF_SETUP_USER` / `CF_SETUP_PASSWORD` from the environment or `.env`, and with nothing set it finds the local socket on Linux (`/var/run/mysqld/mysqld.sock`) or macOS (`/tmp/mysql.sock`), else uses TCP `127.0.0.1:3306`. `python3 app/config.py` prints what it will use. On macOS with a root password, put `CF_SETUP_PASSWORD=...` in `.env` and run the same commands; `run_all_tests.sh` passes the settings to the `mysql` client too. The backend uses `app/db.py`: one pool per `cf_*` account, `SET @app_user_id` for the logged-in user on every request (audit triggers and procedures refuse writes without it). Never commit passwords or HMAC / encryption keys: they live in `.env` (ignored by Git).
 
@@ -258,10 +280,10 @@ python3 sql/to_dbml.py      # docs/erd/campusflow.dbml
 
 | Member | Role | Responsibilities |
 |---|---|---|
-| Nguyen Minh Quyen | Database Architect | Requirements, ERD, normalization, DDL, entry/exit stored procedures |
-| Huynh Le Hoang Ngoc | Security & Testing | MySQL roles and grants, hashing and encryption, triggers, gate simulator, integrity and concurrency tests |
+| Nguyen Minh Quyen | Database Architect | Requirements, ERD, normalization, DDL, entry/exit stored procedures, scheduled events, owner pages |
+| Huynh Le Hoang Ngoc | Security & Testing | MySQL roles and grants, hashing and encryption, triggers, gate simulator, guard pages, security tests |
 | Pham Thao Linh | Analytics & Performance | Synthetic data, views, window-function reports, indexing, `EXPLAIN` benchmarks |
-| Le Hai Ngoc | Web Developer | Flask backend, role-based login, CRUD pages, owner pages, dashboard |
+| Le Hai Ngoc | Web Developer | Flask backend, role-based login, admin CRUD pages, dashboards |
 
 ---
 
@@ -273,9 +295,9 @@ python3 sql/to_dbml.py      # docs/erd/campusflow.dbml
 | Dec 14 – Dec 17 | Requirements & conceptual design | Confirm current gate rules with security staff, define business rules, draft the ERD |
 | Fri, Dec 18 | Peer review | Review other teams' proposals, collect feedback on ours |
 | Dec 18 – Dec 24 | Logical & physical design, core implementation | Normalize the schema, write the DDL and seed data, implement the entry/exit procedures, access codes and guest passes, write integrity and concurrency tests alongside each procedure, set up roles and grants, build the gate simulator and the Flask skeleton |
-| Fri, Dec 25 | Design document submission | ERD, DDL scripts, task division |
-| Dec 25 – Dec 26 | Finishing & performance | Finalize triggers and scheduled events, views and reports, indexing benchmarks (10k and 100k events), dashboard, demo rehearsal |
-| Sun, Dec 27 | Final submission | Report (PDF), slides (PDF), final code on GitHub |
-| Mon, Dec 28 | Final presentation | 10–15 minute demo: CRUD, gate scenarios, concurrency, reports, admin functions |
+| Dec 25 – Dec 31 | Finishing & performance | Finalize triggers and scheduled events, views and reports, indexing benchmarks (10k and 100k events), dashboard, demo rehearsal |
+| Mon, Dec 28 | Design document submission | ERD, DDL scripts, task division |
+| Fri, Jan 1 | Final submission | Report (PDF), slides (PDF), final code on GitHub |
+| Fri, Jan 8 | Final presentation | 10–15 minute demo: CRUD, gate scenarios, concurrency, reports, admin functions |
 
 Stretch goals, only if the core is finished: 1M-event benchmark, partitioned gate events, automated data retention.

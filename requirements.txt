@@ -1,5 +1,5 @@
 mysql-connector-python>=8.0
 cryptography>=42          # app/crypto.py: AES-256-GCM
-bcrypt                    # web passwords (sql/seed_demo.py, later the login page)
-# Added when the web app starts:
-# flask
+bcrypt                    # web passwords (login page, sql/seed_demo.py)
+flask>=3.0                # app/web.py
+python-dotenv             # app/web.py reads .env

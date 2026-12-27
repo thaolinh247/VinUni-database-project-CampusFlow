@@ -19,7 +19,7 @@ DELIMITER //
 
 -- OVERSTAY and EXPIRED_PASS for sessions still open; each at most once per session, even after
 -- the alert is resolved. Same rules as the views (overstay) and sp_exit (expired pass).
-CREATE PROCEDURE sp_job_session_alerts()
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_job_session_alerts()
 SQL SECURITY DEFINER
 BEGIN
   DECLARE v_now DATETIME(3) DEFAULT NOW(3);
@@ -70,7 +70,7 @@ END//
 
 -- Cleanup only: the gate rejects an expired code with or without it. revoked_at >= expires_at,
 -- so the code keeps being reported as CODE_EXPIRED / EXPIRED, not REVOKED (test R32).
-CREATE PROCEDURE sp_job_revoke_expired_codes()
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_job_revoke_expired_codes()
 SQL SECURITY DEFINER
 BEGIN
   DECLARE v_now DATETIME(3) DEFAULT NOW(3);

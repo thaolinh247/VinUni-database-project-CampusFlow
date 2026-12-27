@@ -148,7 +148,7 @@ DELIMITER //
 -- permit, so guest-pass visits from before the vehicle was registered never show.
 -- ---------------------------------------------------------------------
 
-CREATE PROCEDURE sp_owner_vehicles(IN p_owner_user_id INT UNSIGNED)
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_owner_vehicles(IN p_owner_user_id INT UNSIGNED)
 SQL SECURITY DEFINER
 READS SQL DATA
 BEGIN
@@ -173,7 +173,7 @@ END//
 
 -- p_from / p_to: entry_time range [p_from, p_to); NULL = open. At most 500 rows, newest first.
 -- RETIRED rows of the owner are included: a row never changes owner, so those sessions are theirs.
-CREATE PROCEDURE sp_owner_history(IN p_owner_user_id INT UNSIGNED,
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_owner_history(IN p_owner_user_id INT UNSIGNED,
                                   IN p_from DATETIME, IN p_to DATETIME)
 SQL SECURITY DEFINER
 READS SQL DATA
@@ -206,7 +206,7 @@ END//
 
 -- Codes of the caller's ACTIVE vehicles, newest first (never the code HMAC).
 -- state follows the gate: a code revoked after it had expired is EXPIRED, not REVOKED (test R32).
-CREATE PROCEDURE sp_owner_codes(IN p_owner_user_id INT UNSIGNED)
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_owner_codes(IN p_owner_user_id INT UNSIGNED)
 SQL SECURITY DEFINER
 READS SQL DATA
 BEGIN
@@ -235,7 +235,7 @@ END//
 -- unknown username, so the response does not reveal which accounts exist.
 -- The app verifies the bcrypt hash and then uses the pool of the returned role.
 -- ---------------------------------------------------------------------
-CREATE PROCEDURE sp_auth_lookup(IN p_username VARCHAR(50))
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_auth_lookup(IN p_username VARCHAR(50))
 SQL SECURITY DEFINER
 READS SQL DATA
 BEGIN

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Runs every test suite and stops at the first one that fails: every suite exits with a code
-# other than 0 when a check fails, and pipefail passes it through the filters below. Suites 1, 2, 3 and 12 start from a freshly rebuilt database
-# (test_constraints.sql writes rows directly, bypassing the procedures); suites 3-10 share one.
+# other than 0 when a check fails, and pipefail passes it through the filters below. Suites 1, 2, 3 and 13 start from a freshly rebuilt database
+# (test_constraints.sql writes rows directly, bypassing the procedures); suites 3-12 share one.
 # Load order: schema -> seed -> procedures -> jobs -> triggers -> views -> roles.
 # Reloading procedures.sql or views.sql drops their routines / views and the grants on them,
 # so roles.sql must always run after them (fresh() does).
 # WARNING: drops and recreates the `campusflow` database, and replaces the cf_* MySQL accounts
-# (test_permissions.py), then creates them again with the passwords in .env — run it on a
+# (test_permissions.py, test_web.py), then creates them again with the passwords in .env — run it on a
 # development server only.
 #   bash sql/run_all_tests.sh
 # Connection settings come from app/config.py (environment or .env): CF_DB_HOST / CF_DB_PORT or
@@ -22,7 +22,7 @@ if [ -z "${MYSQL:-}" ]; then
 fi
 export CF_TEST_ACCOUNTS=recreate
 
-# An incomplete set of account passwords would only stop the run at suite 9, after the old
+# An incomplete set of account passwords would only stop the run after suite 10, after the old
 # accounts are gone. Check it before anything is changed; no password at all is fine.
 python3 - <<'PY'
 import os, sys
@@ -45,7 +45,7 @@ fresh() {
   $MYSQL campusflow < views.sql
   $MYSQL campusflow < roles.sql
 }
-# test_permissions.py drops the cf_* accounts when it ends. Create them again from .env, so that
+# test_permissions.py and test_web.py drop the cf_* accounts when they end. Create them again from .env, so that
 # the simulator below and the web app can still log in. Nothing to do if .env has no passwords
 # (the simulator then uses the setup account); an incomplete set stops the run with a message.
 restore_accounts() {
@@ -58,46 +58,49 @@ sys.exit(not any(k.startswith('CF_DB_PASSWORD_') and v for k, v in os.environ.it
 }
 summary() { grep -E "^(FAIL|ERROR)|^[0-9]+ passed"; }
 
-echo "== 1/12 constraint tests (test_constraints.sql)"
+echo "== 1/13 constraint tests (test_constraints.sql)"
 fresh
 python3 run_tests.py test_constraints.sql | grep -E "^FAIL"
 
-echo "== 2/12 DB-level concurrency tests (test_concurrency_db.py)"
+echo "== 2/13 DB-level concurrency tests (test_concurrency_db.py)"
 fresh
 python3 test_concurrency_db.py | grep -E "^T[0-9]"
 
-echo "== 3/12 procedure tests (test_procedures.py)"
+echo "== 3/13 procedure tests (test_procedures.py)"
 fresh
 python3 test_procedures.py | summary
 
-echo "== 4/12 procedure concurrency tests (test_concurrency_procs.py)"
+echo "== 4/13 procedure concurrency tests (test_concurrency_procs.py)"
 python3 test_concurrency_procs.py | grep -E "^FAIL|^[0-9]+ failed"
 
-echo "== 5/12 triggers: append-only, audit, locked columns (test_audit.py)"
+echo "== 5/13 triggers: append-only, audit, locked columns (test_audit.py)"
 python3 test_audit.py | summary
 
-echo "== 6/12 admin procedures: register, permit status, lift ban, alerts (test_admin_procs.py)"
+echo "== 6/13 admin procedures: register, permit status, lift ban, alerts (test_admin_procs.py)"
 python3 test_admin_procs.py | summary
 
-echo "== 7/12 caller must match @app_user_id (test_actor_match.py)"
+echo "== 7/13 caller must match @app_user_id (test_actor_match.py)"
 python3 test_actor_match.py | summary
 
-echo "== 8/12 owner sees only own data (test_owner_isolation.py)"
+echo "== 8/13 owner sees only own data (test_owner_isolation.py)"
 python3 test_owner_isolation.py | summary
 
-echo "== 9/12 least privilege with the real accounts, login lookup (test_permissions.py)"
-permissions=0
-python3 test_permissions.py | summary || permissions=$?
-restore_accounts                       # also when the suite failed
-[ "$permissions" -eq 0 ] || exit "$permissions"
+echo "== 9/13 least privilege with the real accounts, login lookup (test_permissions.py)"
+accounts=0
+python3 test_permissions.py | summary || accounts=$?
 
-echo "== 10/12 pooled connections do not leak user / transaction (../app/test_connection_reuse.py)"
+echo "== 10/13 web app: guard pages, login, roles, CSRF, XSS (../app/test_web.py)"
+python3 ../app/test_web.py | summary || accounts=$?
+restore_accounts                       # suites 9 and 10 replace the accounts; also when one failed
+[ "$accounts" -eq 0 ] || exit "$accounts"
+
+echo "== 11/13 pooled connections do not leak user / transaction, retry after a lock error (../app/test_connection_reuse.py)"
 python3 ../app/test_connection_reuse.py | summary
 
-echo "== 11/12 crypto: HMAC, AES-GCM, keys, normalization (../app/test_crypto.py)"
+echo "== 12/13 crypto: HMAC, AES-GCM, keys, normalization (../app/test_crypto.py)"
 python3 ../app/test_crypto.py | summary
 
-echo "== 12/12 gate simulator smoke run (../sim/gate_simulator.py)"
+echo "== 13/13 gate simulator smoke run (../sim/gate_simulator.py)"
 fresh
 python3 ../sim/gate_simulator.py --vehicles 60 --guests 15 --requests 1500 --threads 8 \
   --seed 7 --ephemeral-keys | grep -E "gate calls|PASS|FAIL"
