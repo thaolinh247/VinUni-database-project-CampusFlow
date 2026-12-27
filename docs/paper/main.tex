@@ -85,7 +85,7 @@ Pham Thao Linh & V202502127 \\
 
 \section{Overview}
 
-CampusFlow is a vehicle access management system for the gates of VinUniversity. The university operates two vehicle gates, and more may be added. Campus security confirmed that a vehicle must currently exit through the gate it entered; the gates do not share data. CampusFlow introduces one MySQL database shared by every gate. Authorization is attached to the vehicle and its current parking session, not to a gate. A vehicle can therefore exit through any active gate with a valid credential: the owner's card, a short-lived access code created by the owner for another driver, or a temporary pass issued by a guard.
+CampusFlow is a vehicle access management system for the gates of VinUniversity. The university operates two vehicle gates, and more may be added. Campus security confirmed that a vehicle must currently exit through the gate it entered; the gates do not share data. CampusFlow introduces one MySQL database shared by every gate. Authorization is attached to the vehicle and its current parking session, not to a gate. A vehicle can therefore exit through any active gate with a valid credential: the owner's card, a short-lived QR access code created by the owner for another driver, or a temporary pass issued by a guard.
 
 Parking slot allocation is out of scope, as the university does not limit parking capacity. Camera and card-reader hardware is not integrated; a gate simulator calls the same stored procedures a real gate would. The target platform is MySQL 8.4 LTS with a Python Flask web application. All scripts, including the full DDL, procedures, triggers and tests, are available at \url{https://github.com/thaolinh247/VinUni-database-project-CampusFlow}.
 
@@ -568,7 +568,7 @@ Telephone number & \texttt{phone\_\allowbreak{}enc}, \texttt{visitor\_\allowbrea
 
 \section{Testing}\label{sec:testing}
 
-Twelve automated suites with 263 checks, followed by a run of the gate simulator, all pass on the target release line (MySQL 8.4.2) and also on MySQL 8.0.46 (Table~\ref{tab:tests}). The script \texttt{run\_\allowbreak{}all\_\allowbreak{}tests.\allowbreak{}sh} rebuilds the database, runs everything and stops with an error code at the first suite that fails. A check is one SQL statement in the first suite, one race scenario in the two concurrency suites, and one test case elsewhere.
+Twelve automated suites with 265 checks, followed by a run of the gate simulator, all pass on the target release line (MySQL 8.4.2) and also on MySQL 8.0.46 (Table~\ref{tab:tests}). The script \texttt{run\_\allowbreak{}all\_\allowbreak{}tests.\allowbreak{}sh} rebuilds the database, runs everything and stops with an error code at the first suite that fails. A check is one SQL statement in the first suite, one race scenario in the two concurrency suites, and one test case elsewhere.
 
 \begin{table}[htbp]\centering\small
 \caption{Test suites and results (identical on MySQL 8.4.2 and 8.0.46).}\label{tab:tests}
@@ -585,10 +585,10 @@ Admin procedures & Vehicle registration, banned plates, permit status, audit of 
 Caller identity & User-specific procedures refuse other callers, also on a replay, and change nothing & 7 \\
 Owner isolation & Owners see only their own vehicles, history and codes & 8 \\
 Least privilege & Exact grants per role, and real logins with the five accounts; procedures run as the locked account \texttt{cf\_definer} & 10 \\
-Web application & Login, roles, cross-site requests, escaping of user text, adding and editing a person, guard pages & 15 \\
+Web application & Login, roles, cross-site requests, escaping of user text, adding and editing a person, sorting vehicles, QR codes of owners, guard pages & 17 \\
 Connection reuse and retry & No user or unfinished transaction leaks to the next request; bounded retry after a deadlock or lock-wait timeout & 9 \\
 Encryption & Keys, normalization, digests, tampering, key rotation & 12 \\
-\textbf{Total} &  & \textbf{263} \\
+\textbf{Total} &  & \textbf{265} \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -641,7 +641,7 @@ Open alerts & 608 & 608 & 0.9 & 1.6 \\
 
 The indexes reduce the rows read by every query limited to one month or to open sessions, although daily traffic and dwell time gain little time. Monthly traffic reads the whole history, so the indexes do not help it: it read 16\% more rows and was not faster. The open-alert list uses none of the new indexes. At 10,000 events, daily traffic was slower (20 to 38~ms) although it read fewer rows. A repeat on MySQL 8.4.2 read the same numbers of rows, within two, and did not show this slowdown. Times vary between runs, so small differences are not conclusive; the number of rows read is the more reliable measure.
 
-\textbf{Report totals.} The script \texttt{sim/\allowbreak{}check\_\allowbreak{}reports.py} runs the 13 report statements in \texttt{reports\_\allowbreak{}traffic.sql} and \texttt{check\_\allowbreak{}reports.sql} and compares each result with one recomputed from the base tables, without the analyst views. On the history of 100,000 events all 13 agree, on MySQL 8.4.2 and 8.0.46. It is run separately and is not among the 263 checks.
+\textbf{Report totals.} The script \texttt{sim/\allowbreak{}check\_\allowbreak{}reports.py} runs the 13 report statements in \texttt{reports\_\allowbreak{}traffic.sql} and \texttt{check\_\allowbreak{}reports.sql} and compares each result with one recomputed from the base tables, without the analyst views. On the history of 100,000 events all 13 agree, on MySQL 8.4.2 and 8.0.46. It is run separately and is not among the 265 checks.
 
 \textbf{Limits.} These results are evidence, not proof: untested combinations may still deadlock. The benchmark times are medians of three runs, and the test suites above ran without the report indexes.
 

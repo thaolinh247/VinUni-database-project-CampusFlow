@@ -2,4 +2,5 @@ mysql-connector-python>=8.0
 cryptography>=42          # app/crypto.py: AES-256-GCM
 bcrypt                    # web passwords (login page, sql/seed_demo.py)
 flask>=3.0                # app/web.py
+segno>=1.6                # QR image of an access code (owner page)
 python-dotenv             # app/web.py reads .env
