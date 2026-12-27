@@ -141,6 +141,7 @@ Relationships (summary):
 │   ├── ERD_schema.md          # relational schema (generated), constraints, rules, normalization
 │   ├── ERD_giai_thich.md      # ERD explanation (Vietnamese)
 │   ├── test_plan.md           # procedure-level and security test plan
+│   ├── benchmark/             # report queries before / after indexes.sql, at 10k and 100k gate events
 │   └── erd/
 │       ├── campusflow_physical_erd.png
 │       ├── campusflow.dbml    # for dbdiagram.io
@@ -154,7 +155,9 @@ Relationships (summary):
 │   ├── test_crypto.py
 │   └── test_connection_reuse.py
 ├── sim/
-│   └── gate_simulator.py      # multi-threaded gate requests through the gate procedures
+│   ├── gate_simulator.py      # multi-threaded gate requests through the gate procedures
+│   ├── generate_history.py    # synthetic history of 10k / 100k gate events for reports and benchmarks
+│   └── benchmark.py           # EXPLAIN ANALYZE of the report queries, saved in docs/benchmark/
 └── sql/
     ├── schema.sql             # DDL + integrity triggers (drops and recreates `campusflow`)
     ├── seed_minimal.sql       # lookup data, gates, lanes, access policies
@@ -164,6 +167,7 @@ Relationships (summary):
     ├── events.sql             # runs the jobs every minute
     ├── triggers.sql           # system actor, append-only logs, locked columns, audit_logs
     ├── views.sql              # guard / analyst views, owner read procedures, login lookup
+    ├── indexes.sql            # indexes for the report queries, loaded after the data
     ├── roles.sql              # MySQL roles r_guard, r_owner, r_admin, r_analyst, r_auth and their grants
     ├── create_accounts.py     # creates the cf_* login accounts from .env and gives each its role
     ├── seed_demo.py          # demo accounts, vehicles, cards, permits and guest passes
@@ -211,12 +215,16 @@ mysql -u root -p campusflow < sql/events.sql   # runs the jobs every minute; lea
 # Optional: demo data (5 web accounts, vehicles, cards, permits, guest passes; CF_DEMO_PASSWORD in .env).
 python3 sql/seed_demo.py
 
+# Indexes for the report queries. Run once per rebuild, after loading data.
+mysql -u root -p campusflow < sql/indexes.sql
+
 # 2. All tests (drops and rebuilds `campusflow`; replaces the cf_* accounts, then restores them from .env)
 MYSQL="mysql -u root -p" bash sql/run_all_tests.sh
-#    The rebuilt database has no events and no demo data. Load both again before a demo,
-#    or no OVERSTAY / EXPIRED_PASS alert will appear by itself:
+#    The rebuilt database has no events, no demo data and no report indexes. Load them again before
+#    a demo; without the events, no OVERSTAY / EXPIRED_PASS alert will appear by itself:
 mysql -u root -p campusflow < sql/events.sql
 python3 sql/seed_demo.py
+mysql -u root -p campusflow < sql/indexes.sql
 #    Check: this must list ev_session_alerts and ev_revoke_expired_codes.
 mysql -u root -p -e "SHOW EVENTS FROM campusflow"
 
@@ -226,6 +234,13 @@ python3 app/web.py
 
 # 4. Gate simulator (keys from .env; --ephemeral-keys for throwaway keys)
 python3 sim/gate_simulator.py --vehicles 200 --guests 40 --requests 10000 --threads 8
+
+# 5. Benchmark of the report queries. Needs a freshly built database: the SQL files of step 1 up to
+#    roles.sql, without events, demo data or indexes. Use --events 100000 and *_100k for the larger run.
+python3 sim/generate_history.py --events 10000
+python3 sim/benchmark.py before_10k
+mysql -u root -p campusflow < sql/indexes.sql
+python3 sim/benchmark.py after_10k
 ```
 
 `--seed N` repeats the same plates and cards, so with the keys from `.env` a second run with the same seed needs a clean database (step 1 again); otherwise it stops with a `Duplicate entry` error. Without `--seed`, or with `--ephemeral-keys`, no reset is needed.
