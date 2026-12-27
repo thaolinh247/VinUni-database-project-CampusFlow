@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block content %}
+<h4 class="mb-3">Access codes</h4>
+
+<form method="post" class="row g-2 mb-4 bg-white p-3 border rounded">
+  <div class="col-md-4">
+    <select class="form-select" name="vehicle_id" required>
+      {% for v in vehicles %}<option value="{{ v.vehicle_id }}">{{ v.plate_masked }}</option>{% endfor %}
+    </select>
+  </div>
+  <div class="col-md-4">
+    <select class="form-select" name="code_type" required>
+      <option value="ENTRY">ENTRY (vehicle is off campus)</option>
+      <option value="EXIT">EXIT (vehicle is on campus)</option>
+    </select>
+  </div>
+  <div class="col-md-4"><button class="btn btn-primary w-100">Create code</button></div>
+</form>
+
+<table class="table table-sm table-bordered bg-white">
+  <thead class="table-light">
+<tr><th>Vehicle</th><th>Type</th><th>Created</th><th>Expires</th><th>State</th><th></th></tr>
+  </thead>
+  <tbody>
+    {% for c in codes %}
+    <tr><td>{{ c.plate_masked }}</td><td>{{ c.code_type }}</td><td>{{ c.created_at }}</td>
+        <td>{{ c.expires_at }}</td><td>{{ c.state }}</td>
+        <td>{% if c.state == 'VALID' %}
+          <form method="post" action="{{ url_for('owner_cancel_code', cid=c.code_id) }}">
+            <button class="btn btn-sm btn-outline-danger">Cancel</button>
+          </form>
+        {% endif %}</td></tr>
+  {% else %}<tr><td colspan="6" class="text-muted">No codes yet</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

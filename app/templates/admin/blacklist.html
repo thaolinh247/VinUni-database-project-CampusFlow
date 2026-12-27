@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block content %}
+<h4 class="mb-3">Blacklist</h4>
+
+<form method="post" class="row g-2 mb-4 bg-white p-3 border rounded">
+  <div class="col-md-4">
+    <select class="form-select" name="vehicle_id" required>
+      {% for v in vehicles %}<option value="{{ v.vehicle_id }}">{{ v.plate_masked }} (#{{ v.vehicle_id }})</option>{% endfor %}
+    </select>
+  </div>
+  <div class="col-md-6"><input class="form-control" name="reason" maxlength="255" placeholder="Reason" required></div>
+  <div class="col-md-2"><button class="btn btn-danger w-100">Ban vehicle</button></div>
+</form>
+
+<table class="table table-sm table-bordered bg-white">
+  <thead class="table-light">
+    <tr><th>ID</th><th>Plate</th><th>Reason</th><th>From</th><th>Until</th><th></th></tr>
+  </thead>
+  <tbody>
+  {% for b in bans %}
+    <tr><td>{{ b.blacklist_id }}</td><td>{{ b.plate_masked }}</td><td>{{ b.reason }}</td>
+        <td>{{ b.valid_from }}</td><td>{{ b.valid_until or 'permanent' }}</td>
+        <td>{% if not b.valid_until or b.valid_until > now %}
+          <form method="post" action="{{ url_for('admin_lift_ban', bid=b.blacklist_id) }}">
+            <button class="btn btn-sm btn-outline-secondary">Lift</button>
+          </form>
+        {% endif %}</td></tr>
+  {% else %}<tr><td colspan="6" class="text-muted">No bans</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block content %}
+<h4 class="mb-3">My vehicle history</h4>
+
+<form method="get" class="row g-2 mb-3">
+  <div class="col-md-4">
+    <input class="form-control" type="datetime-local" name="from" value="{{ f_from }}" title="Entered from">
+  </div>
+  <div class="col-md-4">
+    <input class="form-control" type="datetime-local" name="to" value="{{ f_to }}" title="Entered before">
+  </div>
+  <div class="col-md-2"><button class="btn btn-outline-secondary w-100">Filter</button></div>
+  <div class="col-md-2"><a class="btn btn-link w-100" href="{{ url_for('owner_history') }}">Reset</a></div>
+</form>
+
+<table class="table table-sm table-bordered bg-white">
+  <thead class="table-light">
+    <tr><th>Vehicle</th><th>Entry gate</th><th>Entered</th><th>Exit gate</th><th>Exited</th><th>Credential</th><th>Minutes</th></tr>
+  </thead>
+  <tbody>
+  {% for s in sessions %}
+    <tr><td>{{ s.plate_masked }}</td><td>{{ s.entry_gate }}</td><td>{{ s.entry_time }}</td>
+        <td>{{ s.exit_gate or '' }}</td><td>{{ s.exit_time or 'still on campus' }}</td>
+        <td>{{ s.entry_credential }}</td><td>{{ s.dwell_minutes if s.dwell_minutes is not none else '' }}</td></tr>
+  {% else %}<tr><td colspan="7" class="text-muted">No visits found</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

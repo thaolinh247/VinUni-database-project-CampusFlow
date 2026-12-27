@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="vi">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <title>CampusFlow</title>
@@ -9,10 +9,30 @@
 <nav class="navbar navbar-dark bg-dark mb-4">
   <div class="container">
     <span class="navbar-brand">CampusFlow</span>
-    <a class="btn btn-outline-light btn-sm" href="{{ url_for('logout') }}">Đăng xuất</a>
+    <div class="d-flex gap-2 align-items-center">
+      {% if session.get('role') == 'ADMIN' %}
+        <a class="btn btn-outline-light btn-sm" href="{{ url_for('admin_persons') }}">People</a>
+        <a class="btn btn-outline-light btn-sm" href="{{ url_for('admin_vehicles') }}">Vehicles</a>
+        <a class="btn btn-outline-light btn-sm" href="{{ url_for('admin_permits') }}">Permits</a>
+        <a class="btn btn-outline-light btn-sm" href="{{ url_for('admin_home') }}">Overview</a>
+        <a class="btn btn-outline-light btn-sm" href="{{ url_for('admin_blacklist') }}">Blacklist</a>
+      {% elif session.get('role') == 'GUARD' %}
+        <a class="btn btn-outline-light btn-sm" href="{{ url_for('guard_home') }}">Gate</a>
+      {% elif session.get('role') == 'OWNER' %}
+        <a class="btn btn-outline-light btn-sm" href="{{ url_for('owner_home') }}">My vehicles</a>
+        <a class="btn btn-outline-light btn-sm" href="{{ url_for('owner_codes') }}">Access codes</a>
+        <a class="btn btn-outline-light btn-sm" href="{{ url_for('owner_history') }}">History</a>
+      {% elif session.get('role') == 'ANALYST' %}
+        <a class="btn btn-outline-light btn-sm" href="{{ url_for('analyst_home') }}">Overview</a>
+      {% endif %}
+      {% if session.get('role') %}
+        <a class="btn btn-outline-light btn-sm" href="{{ url_for('logout') }}">Log out</a>
+      {% endif %}
+    </div>
   </div>
 </nav>
 <div class="container">
+  {% for msg in get_flashed_messages() %}<div class="alert alert-info">{{ msg }}</div>{% endfor %}
   {% block content %}{% endblock %}
 </div>
 </body>

@@ -1,14 +1,18 @@
 import os
+from datetime import datetime, timedelta
+from functools import wraps
 from urllib.parse import urlsplit
+from uuid import UUID, uuid4
 
 import bcrypt
 from dotenv import load_dotenv
 from flask import Flask, abort, render_template, request, session, redirect, url_for, flash
-from uuid import UUID, uuid4
-load_dotenv()          # đưa biến từ .env vào os.environ trước khi đọc
+from mysql.connector import Error as MySQLError
+
+load_dotenv()          # load .env into os.environ before reading it
 import crypto
 KEYS = crypto.load_keys()
-import db              # chạy từ thư mục gốc project: python app/web.py
+import db              # run from the project root: python app/web.py
 
 DUMMY_HASH = bcrypt.hashpw(b"dummy", bcrypt.gensalt())
 
@@ -22,13 +26,13 @@ POOLS = db.make_pools({
 
 app = Flask(__name__)
 app.secret_key = os.environ["FLASK_SECRET_KEY"]
-app.config["SESSION_COOKIE_SAMESITE"] = "Lax"     # trang lạ gửi POST tới thì không kèm cookie
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"   # a foreign page's POST does not carry the cookie
 
 
 @app.before_request
 def same_origin_only():
-    """Chống CSRF: mọi form POST phải đến từ chính trang này. Áp dụng cho mọi route, kể cả
-    route thêm sau, nên các template không cần token."""
+    """CSRF protection: every POST form must come from this site. Applies to every route,
+    including routes added later, so templates need no token."""
     if request.method in ("GET", "HEAD", "OPTIONS"):
         return
     source = request.headers.get("Origin") or request.headers.get("Referer")
@@ -38,7 +42,7 @@ def same_origin_only():
 
 @app.after_request
 def no_store(response):
-    """Máy ở cổng dùng chung: đăng xuất rồi bấm Back không xem lại được trang cũ."""
+    """Shared gate machines: after logout, Back must not show the old page."""
     if request.endpoint != "static":
         response.headers["Cache-Control"] = "no-store"
     return response
@@ -47,12 +51,12 @@ def no_store(response):
 def check_password(password, pw_hash):
     try:
         return bcrypt.checkpw(password.encode(), pw_hash.encode())
-    except ValueError:        # hash hỏng trong database: coi như sai mật khẩu
+    except ValueError:        # broken hash in the database: treat as a wrong password
         return False
 
 
 def lookup_account(username):
-    """(user_id, role, password_hash) của tài khoản đang hoạt động, hoặc None."""
+    """(user_id, role, password_hash) of an active account, or None."""
     with db.request_connection(POOLS["cf_auth"], None) as conn:
         _, rows = db.call_proc(conn, "sp_auth_lookup", (username,))
     return rows[0] if rows else None
@@ -61,12 +65,18 @@ def lookup_account(username):
 def authenticate(username, password):
     row = lookup_account(username)
     if row is None:
-        check_password(password, DUMMY_HASH.decode())   # tốn thời gian như khi username có thật
+        check_password(password, DUMMY_HASH.decode())   # spend the same time as a real account
         return None
     user_id, role, pw_hash = row
     if check_password(password, pw_hash):
         return {"user_id": user_id, "role": role}
     return None
+
+
+@app.route("/")
+def index():
+    return redirect(url_for("login"))
+
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
@@ -79,15 +89,13 @@ def login():
             session["username"] = username
             session["role"] = user["role"]         # GUARD / OWNER / ADMIN / ANALYST
             return redirect(url_for("dashboard"))
-        flash("Sai tên đăng nhập hoặc mật khẩu")
+        flash("Wrong username or password")
     return render_template("login.html")
 
 
-from functools import wraps
-
 def login_required(*roles):
-    """Chưa đăng nhập -> về /login. Sai vai trò -> 403. Tài khoản bị khóa trong lúc đang đăng
-    nhập cũng về /login: hỏi lại database ở mỗi request."""
+    """Not logged in -> /login. Wrong role -> 403. An account disabled while logged in
+    also goes to /login: the database is asked again on every request."""
     def deco(f):
         @wraps(f)
         def wrapper(*args, **kwargs):
@@ -107,13 +115,9 @@ def login_required(*roles):
 @app.route("/dashboard")
 @login_required()
 def dashboard():
-    if session["role"] == "ADMIN":
-        return redirect(url_for("admin_home"))
-    if session["role"] == "OWNER":
-        return redirect(url_for("owner_home"))
-    if session["role"] == "GUARD":
-        return redirect(url_for("guard_home"))
-
+    home = {"ADMIN": "admin_home", "OWNER": "owner_home", "GUARD": "guard_home",
+            "ANALYST": "analyst_home"}.get(session["role"])
+    return redirect(url_for(home))
 
 @app.route("/admin")
 @login_required("ADMIN")
@@ -132,7 +136,7 @@ def admin_home():
         alerts = cur.fetchall()
         cur.close()
 
-    # Chart.js cần số và chuỗi, không nhận date/Decimal: đổi kiểu trước khi gửi.
+    # Chart.js needs numbers and strings, not dates or Decimals: convert before sending.
     chart = {
         "campus": {"labels": [r["vehicle_type"] for r in on_campus],
                    "values": [int(r["n"]) for r in on_campus]},
@@ -146,6 +150,7 @@ def admin_home():
 
 OWNER_COLS = ["vehicle_id", "plate_masked", "vehicle_type", "permit_id",
               "permit_status", "valid_from", "valid_until", "on_campus"]
+CODE_COLS = ["code_id", "vehicle_id", "plate_masked", "code_type", "created_at", "expires_at", "state"]
 
 @app.route("/owner")
 @login_required("OWNER")
@@ -161,67 +166,118 @@ def logout():
     session.clear()
     return redirect(url_for("login"))
 
-from mysql.connector import Error as MySQLError
+
+# ---------------------------------------------------------------- Admin: people
+
+def read_text(name, max_len, message, required=True):
+    """Trimmed text from the form. A name made only of spaces counts as empty."""
+    value = " ".join(request.form.get(name, "").split())[:max_len]
+    if required and not value:
+        raise FormError(message)
+    return value
+
+
+def read_email():
+    email = request.form.get("email", "").strip().lower()[:255]
+    if not EMAIL_RE.fullmatch(email):
+        raise FormError("Enter a valid email address")
+    return email
+
 
 @app.route("/admin/persons", methods=["GET", "POST"])
 @login_required("ADMIN")
 def admin_persons():
     if request.method == "POST":
-        name = request.form.get("full_name", "").strip()[:100]
-        email = request.form.get("email", "").strip()[:255]
-        phone = request.form.get("phone", "").strip()
         try:
-            ptype = int(request.form["person_type_id"])
-            phone_blob = crypto.phone_enc(KEYS, phone) if phone else None
+            name = read_text("full_name", 100, "Full name is required")
+            email = read_email()
+            ptype = read_field("person_type_id", int, "Choose a person type")
+            phone = request.form.get("phone", "").strip()
+            phone_blob = read_field("phone", lambda s: crypto.phone_enc(KEYS, s), "Invalid phone number") \
+                if phone else None
             with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
                 cur = conn.cursor()
                 cur.execute(
                     "INSERT INTO persons (person_type_id, full_name, email, phone_enc) "
                     "VALUES (%s, %s, %s, %s)", (ptype, name, email, phone_blob))
-                conn.commit()          # bắt buộc: request_connection rollback khi thoát
+                conn.commit()
                 cur.close()
-            flash("Đã thêm người")
-        except (MySQLError, ValueError) as e:      # ValueError: số điện thoại sai dạng
-            flash(f"Không thêm được: {getattr(e, 'msg', e)}")
+            flash("Person added")
+        except (FormError, MySQLError) as e:
+            flash(f"Could not add person: {error_text(e)}")
         return redirect(url_for("admin_persons"))
+
+    # Search, filter and sort. Sort columns come from a whitelist, never from the request.
+    q = " ".join(request.args.get("q", "").split())[:100]
+    status_q = request.args.get("status", "")
+    type_q = request.args.get("person_type_id", "")
+    sort_q = request.args.get("sort", "id")
+    dir_q = "desc" if request.args.get("dir") == "desc" else "asc"
+    sort_cols = {"id": "p.person_id", "name": "p.full_name", "email": "p.email",
+                 "type": "pt.name", "status": "p.status"}
+    order = sort_cols.get(sort_q, "p.person_id")
+    if sort_q not in sort_cols:
+        sort_q = "id"
+
+    sql = ("SELECT p.person_id, p.full_name, p.email, p.status, pt.name "
+           "FROM persons p JOIN person_types pt ON pt.person_type_id = p.person_type_id "
+           "WHERE p.person_id > 0")
+    args = []
+    if q:
+        sql += " AND (p.full_name LIKE %s OR p.email LIKE %s)"
+        args += [f"%{q}%", f"%{q}%"]
+    if status_q in ("ACTIVE", "INACTIVE"):
+        sql += " AND p.status = %s"
+        args.append(status_q)
+    if type_q.isdigit():
+        sql += " AND p.person_type_id = %s"
+        args.append(int(type_q))
+    sql += f" ORDER BY {order} {'DESC' if dir_q == 'desc' else 'ASC'}"
 
     with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
         cur = conn.cursor(dictionary=True)
         cur.execute("SELECT person_type_id, name FROM person_types "
                     "WHERE name NOT IN ('VISITOR', 'DELIVERY') ORDER BY person_type_id")
         types = cur.fetchall()
-        cur.execute("SELECT p.person_id, p.full_name, p.email, p.status, pt.name "
-                    "FROM persons p JOIN person_types pt ON pt.person_type_id = p.person_type_id "
-                    "ORDER BY p.person_id")
+        cur.execute(sql, args)
         persons = cur.fetchall()
         cur.close()
-    return render_template("admin/persons.html", persons=persons, types=types)
+    return render_template("admin/persons.html", persons=persons, types=types,
+                           q=q, status_q=status_q, type_q=type_q,
+                           sort_q=sort_q, dir_q=dir_q)
+
 
 @app.route("/admin/persons/<int:pid>", methods=["GET", "POST"])
 @login_required("ADMIN")
 def admin_person_edit(pid):
+    if pid == 0:                       # the system account is not editable
+        abort(404)
     if request.method == "POST":
         try:
-            ptype = int(request.form["person_type_id"])
-            name = request.form.get("full_name", "").strip()[:100]
-            email = request.form.get("email", "").strip()[:255]
+            name = read_text("full_name", 100, "Full name is required")
+            email = read_email()
+            ptype = read_field("person_type_id", int, "Choose a person type")
             status = request.form.get("status")
             if status not in ("ACTIVE", "INACTIVE"):
-                raise ValueError("trạng thái không hợp lệ")
+                raise FormError("Choose a valid status")
             phone = request.form.get("phone", "").strip()
             with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
                 cur = conn.cursor()
+                cur.execute("SELECT person_id FROM persons WHERE person_id = %s", (pid,))
+                if cur.fetchone() is None:
+                    raise FormError("Person not found")
                 cur.execute(
                     "UPDATE persons SET person_type_id=%s, full_name=%s, email=%s, status=%s "
                     "WHERE person_id=%s", (ptype, name, email, status, pid))
-                if phone:                      # để trống = giữ số điện thoại cũ
+                if phone:                  # empty phone = keep the old one
                     cur.execute("UPDATE persons SET phone_enc=%s WHERE person_id=%s",
-                                (crypto.phone_enc(KEYS, phone), pid))
+                                (read_field("phone", lambda s: crypto.phone_enc(KEYS, s),
+                                            "Invalid phone number"), pid))
                 conn.commit()
                 cur.close()
-            flash("Đã lưu")
-        except (MySQLError, ValueError) as e:
-            flash(f"Không lưu được: {getattr(e, 'msg', e)}")
+            flash("Saved")
+        except (FormError, MySQLError) as e:
+            flash(f"Could not save: {error_text(e)}")
         return redirect(url_for("admin_persons"))
 
     with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
@@ -237,30 +293,34 @@ def admin_person_edit(pid):
         abort(404)
     return render_template("admin/person_edit.html", p=person, types=types)
 
+
+# ---------------------------------------------------------------- Admin: vehicles
+
 @app.route("/admin/vehicles", methods=["GET", "POST"])
 @login_required("ADMIN")
 def admin_vehicles():
     if request.method == "POST":
         try:
-            owner = int(request.form["owner_person_id"])
-            vtype = int(request.form["vehicle_type_id"])
-            plate = crypto.normalize_plate(request.form.get("plate", ""))
+            owner = read_field("owner_person_id", int, "Choose an owner")
+            vtype = read_field("vehicle_type_id", int, "Choose a vehicle type")
+            plate = read_plate()
             plate_hmac, plate_enc, masked = crypto.plate_columns(KEYS, plate)
             with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
                 out, _ = db.call_proc(conn, "sp_register_vehicle",
                                       (session["user_id"], owner, vtype,
                                        plate_hmac, plate_enc, masked, None))
-            flash(f"Đã đăng ký xe {masked} (id {out[6]})")
-        except (MySQLError, ValueError) as e:
-            flash(f"Không đăng ký được: {getattr(e, 'msg', e)}")
+            flash(f"Vehicle {masked} registered (id {out[6]})")
+        except (FormError, MySQLError) as e:
+            flash(f"Could not register vehicle: {error_text(e)}")
         return redirect(url_for("admin_vehicles"))
 
     plate_q = request.args.get("plate", "").strip()
-    vehicles = []
+    type_q = request.args.get("vehicle_type_id", "")
+    status_q = request.args.get("status", "")
     with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
         cur = conn.cursor(dictionary=True)
         cur.execute("SELECT person_id, full_name FROM persons "
-                    "WHERE status = 'ACTIVE' ORDER BY full_name")
+                    "WHERE status = 'ACTIVE' AND person_id > 0 ORDER BY full_name")
         people = cur.fetchall()
         cur.execute("SELECT vehicle_type_id, name FROM vehicle_types ORDER BY vehicle_type_id")
         vtypes = cur.fetchall()
@@ -269,21 +329,26 @@ def admin_vehicles():
                "p.full_name AS owner_name "
                "FROM vehicles v "
                "JOIN vehicle_types vt ON vt.vehicle_type_id = v.vehicle_type_id "
-               "LEFT JOIN persons p ON p.person_id = v.owner_person_id ")
-        args = ()
-        if plate_q:
+               "LEFT JOIN persons p ON p.person_id = v.owner_person_id WHERE 1=1")
+        args = []
+        if plate_q:                        # exact match only: plates are stored as HMAC
             try:
-                args = (crypto.plate_hmac(KEYS, crypto.normalize_plate(plate_q)),)
-                sql += "WHERE v.plate_hmac = %s "
-            except ValueError:
-                flash("Biển số tìm kiếm không hợp lệ")
-                plate_q = ""
-        sql += "ORDER BY v.vehicle_id DESC LIMIT 200"
+                args.append(crypto.plate_hmac(KEYS, crypto.normalize_plate(plate_q)))
+                sql += " AND v.plate_hmac = %s"
+            except crypto.InvalidValue:
+                flash("Invalid plate format for search")
+        if type_q.isdigit():
+            sql += " AND v.vehicle_type_id = %s"
+            args.append(int(type_q))
+        if status_q in ("ACTIVE", "RETIRED"):
+            sql += " AND v.status = %s"
+            args.append(status_q)
+        sql += " ORDER BY v.vehicle_id DESC LIMIT 200"
         cur.execute(sql, args)
         vehicles = cur.fetchall()
         cur.close()
-    return render_template("admin/vehicles.html", vehicles=vehicles,
-                           people=people, vtypes=vtypes)
+    return render_template("admin/vehicles.html", vehicles=vehicles, people=people,
+                           vtypes=vtypes, plate_q=plate_q, type_q=type_q, status_q=status_q)
 
 
 @app.route("/admin/vehicles/<int:vid>/owner", methods=["GET", "POST"])
@@ -291,7 +356,7 @@ def admin_vehicles():
 def admin_vehicle_owner(vid):
     if request.method == "POST":
         try:
-            new_owner = int(request.form["person_id"])
+            new_owner = read_field("person_id", int, "Choose an owner")
             with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
                 cur = conn.cursor(dictionary=True)
                 cur.execute("SELECT owner_person_id FROM vehicles WHERE vehicle_id = %s", (vid,))
@@ -299,17 +364,17 @@ def admin_vehicle_owner(vid):
                 cur.close()
                 if row is None:
                     abort(404)
-                if row["owner_person_id"] is None:      # xe khách: gán chủ lần đầu
+                if row["owner_person_id"] is None:      # guest vehicle: first owner
                     db.call_proc(conn, "sp_assign_owner",
                                  (session["user_id"], vid, new_owner))
-                    msg = "Đã gán chủ xe"
-                else:                                   # bán xe: xe cũ thành RETIRED
+                    msg = "Owner assigned"
+                else:                                   # sale: old row becomes RETIRED
                     out, _ = db.call_proc(conn, "sp_transfer_vehicle",
                                           (session["user_id"], vid, new_owner, None))
-                    msg = f"Đã chuyển chủ, xe mới id {out[3]}"
+                    msg = f"Ownership transferred, new vehicle id {out[3]}"
             flash(msg)
-        except (MySQLError, ValueError) as e:
-            flash(f"Không thực hiện được: {getattr(e, 'msg', e)}")
+        except (FormError, MySQLError) as e:
+            flash(f"Could not complete: {error_text(e)}")
         return redirect(url_for("admin_vehicles"))
 
     with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
@@ -318,31 +383,32 @@ def admin_vehicle_owner(vid):
                     "FROM vehicles WHERE vehicle_id = %s", (vid,))
         v = cur.fetchone()
         cur.execute("SELECT person_id, full_name FROM persons "
-                    "WHERE status = 'ACTIVE' ORDER BY full_name")
+                    "WHERE status = 'ACTIVE' AND person_id > 0 ORDER BY full_name")
         people = cur.fetchall()
         cur.close()
     if not v:
         abort(404)
     return render_template("admin/vehicle_owner.html", v=v, people=people)
 
-from datetime import datetime, timedelta
+
+# ---------------------------------------------------------------- Admin: permits
 
 @app.route("/admin/permits", methods=["GET", "POST"])
 @login_required("ADMIN")
 def admin_permits():
     if request.method == "POST":
         try:
-            vid = int(request.form["vehicle_id"])
+            vid = read_field("vehicle_id", int, "Choose a vehicle")
             vfrom_s = request.form.get("valid_from", "").strip()
             vuntil_s = request.form.get("valid_until", "").strip()
-            vfrom = datetime.fromisoformat(vfrom_s) if vfrom_s else None   # None = từ bây giờ
-            vuntil = datetime.fromisoformat(vuntil_s) if vuntil_s else None  # None = không thời hạn
+            vfrom = datetime.fromisoformat(vfrom_s) if vfrom_s else None     # None = from now
+            vuntil = datetime.fromisoformat(vuntil_s) if vuntil_s else None  # None = open-ended
             with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
                 out, _ = db.call_proc(conn, "sp_issue_permit",
                                       (session["user_id"], vid, vfrom, vuntil, None))
-            flash(f"Đã cấp permit id {out[4]}")
-        except (MySQLError, ValueError) as e:
-            flash(f"Không cấp được: {getattr(e, 'msg', e)}")
+            flash(f"Permit {out[4]} issued")
+        except (FormError, MySQLError, ValueError) as e:
+            flash(f"Could not issue permit: {error_text(e)}")
         return redirect(url_for("admin_permits"))
 
     with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
@@ -367,57 +433,63 @@ def admin_permits():
 def admin_permit_status(pid):
     status = request.form.get("status")
     if status not in ("ACTIVE", "SUSPENDED", "REVOKED"):
-        flash("Trạng thái không hợp lệ")
+        flash("Invalid status")
         return redirect(url_for("admin_permits"))
     try:
         with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
             db.call_proc(conn, "sp_set_permit_status", (session["user_id"], pid, status))
-        flash(f"Permit {pid} -> {status}")
+        flash(f"Permit {pid} set to {status}")
     except MySQLError as e:
-        flash(f"Không đổi được: {e.msg}")
+        flash(f"Could not change status: {error_text(e)}")
     return redirect(url_for("admin_permits"))
 
-# ---------------------------------------------------------------- Bảo vệ
 
-REASONS = {      # reject_reason của các procedure cổng -> câu bảo vệ đọc được
-    "WRONG_DIRECTION": "Sai chiều làn",
-    "GATE_INACTIVE": "Cổng đang đóng",
-    "LANE_INACTIVE": "Làn đang đóng",
-    "BLACKLISTED": "Biển số đang bị cấm",
-    "UNKNOWN_VEHICLE": "Xe chưa có trong hệ thống. Xe khách thì cấp vé trước",
-    "DUPLICATE_ENTRY": "Xe này đang ở trong trường. Nếu xe đã ra mà chưa ghi nhận, cho ra bằng tay rồi quẹt vào lại",
-    "NO_OPEN_SESSION": "Không thấy lượt vào của xe này",
-    "NO_CREDENTIAL": "Chưa có thẻ, mã hoặc vé khách",
-    "UNKNOWN_CARD": "Thẻ không có trong hệ thống",
-    "CARD_INVALID": "Thẻ bị khóa hoặc không phải của chủ xe",
-    "OWNER_INACTIVE": "Chủ xe đã ngừng hoạt động",
-    "PERMIT_INVALID": "Permit hết hạn, bị khóa hoặc chưa có",
-    "PASS_INVALID": "Vé khách hết hạn, đã dùng hoặc bị thu hồi",
-    "POLICY_DENY": "Quy định giờ/cổng không cho vào lúc này",
-    "UNKNOWN_CODE": "Mã không tồn tại",
-    "CODE_MISMATCH": "Mã này của xe khác",
-    "CODE_WRONG_TYPE": "Sai loại mã (mã vào dùng để ra, hoặc ngược lại)",
-    "CODE_USED": "Mã đã dùng rồi",
-    "CODE_REVOKED": "Mã đã bị hủy",
-    "CODE_EXPIRED": "Mã đã hết hạn",
-    "CREDENTIAL_MISMATCH": "Mã không thuộc lượt gửi này",
-    "REQUEST_CONFLICT": "Yêu cầu bị trùng mã. Bấm Quẹt lại",
+# ---------------------------------------------------------------- Guard
+
+REASONS = {      # reject_reason from the gate procedures -> text the guard reads
+    "WRONG_DIRECTION": "Wrong lane direction",
+    "GATE_INACTIVE": "Gate is closed",
+    "LANE_INACTIVE": "Lane is closed",
+    "BLACKLISTED": "Vehicle plate is banned",
+    "UNKNOWN_VEHICLE": "Vehicle not in the system. Register guest passes first",
+    "DUPLICATE_ENTRY": "Vehicle is already on campus. If it left unrecorded, override the exit, then scan again",
+    "NO_OPEN_SESSION": "No entry record for this vehicle",
+    "NO_CREDENTIAL": "No card, code or guest pass presented",
+    "UNKNOWN_CARD": "Card not in the system",
+    "CARD_INVALID": "Card is blocked or does not belong to the vehicle owner",
+    "OWNER_INACTIVE": "Vehicle owner is inactive",
+    "PERMIT_INVALID": "Permit expired, blocked or missing",
+    "PASS_INVALID": "Guest pass expired, used or revoked",
+    "POLICY_DENY": "Access rule denies entry at this time",
+    "UNKNOWN_CODE": "Code does not exist",
+    "CODE_MISMATCH": "This code belongs to another vehicle",
+    "CODE_WRONG_TYPE": "Wrong code type (entry code used to exit, or the reverse)",
+    "CODE_USED": "Code already used",
+    "CODE_REVOKED": "Code was cancelled",
+    "CODE_EXPIRED": "Code has expired",
+    "CREDENTIAL_MISMATCH": "Code does not belong to this visit",
+    "REQUEST_CONFLICT": "Duplicate request ID. Press Scan again",
 }
 
 
 class FormError(ValueError):
-    """Người dùng nhập sai; câu báo lỗi hiện nguyên văn."""
+    """Wrong input from the user; the message is shown as is."""
 
 
 def error_text(e):
-    """Câu báo lỗi cho người dùng. Procedure từ chối (45000) thì hiện lý do; lỗi khác của
-    MySQL chỉ ghi log, không đưa tên bảng / ràng buộc ra trang web."""
+    """Message for the user. A refusal from a procedure (45000) shows its reason; other
+    MySQL errors are only logged, so table and constraint names never reach the page."""
     if isinstance(e, FormError):
         return str(e)
-    if isinstance(e, MySQLError) and e.sqlstate == "45000":
-        return e.msg
+    if isinstance(e, MySQLError):
+        if e.sqlstate == "45000":
+            return e.msg
+        if e.errno == 1062:
+            return "This record already exists"
+        if e.errno == 1452:
+            return "Related record not found"
     app.logger.error("request failed", exc_info=e)
-    return "Hệ thống đang bận hoặc dữ liệu không hợp lệ, thử lại"
+    return "The system is busy or the data is invalid. Please try again"
 
 
 def read_field(name, convert, message):
@@ -428,7 +500,7 @@ def read_field(name, convert, message):
 
 
 def read_plate():
-    return read_field("plate", crypto.normalize_plate, "Biển số không đúng dạng, ví dụ 29X1-000.01")
+    return read_field("plate", crypto.normalize_plate, "Invalid plate format, e.g. 29X1-000.01")
 
 
 def guard_page(result=None, form=None):
@@ -447,8 +519,8 @@ def guard_page(result=None, form=None):
             cur.execute(sql)
             data[name] = cur.fetchall()
         cur.close()
-    # Mỗi lần mở trang có một request_id mới. Bấm đúp hay F5 gửi lại cùng id, nên database trả
-    # lại kết quả cũ chứ không ghi thêm lượt nào (FR6).
+    # Each page load gets a new request_id. Double-click or F5 resends the same id, so the
+    # database returns the old result instead of writing another event (FR6).
     return render_template("guard/home.html", result=result, form=form or {}, reasons=REASONS,
                            request_id=uuid4().hex,
                            default_until=(datetime.now() + timedelta(hours=8)).strftime("%Y-%m-%dT%H:%M"),
@@ -464,21 +536,21 @@ def guard_home():
 @app.route("/guard/gate", methods=["POST"])
 @login_required("GUARD")
 def guard_gate():
-    """Quẹt vào / ra, hoặc cho qua bằng tay (override). Chiều vào / ra lấy theo làn."""
+    """Scan in or out, or open by hand (override). Direction follows the lane."""
     form = request.form
     user = session["user_id"]
     try:
-        lane_id = read_field("lane_id", int, "Chưa chọn làn")
-        rid = read_field("request_id", lambda s: UUID(hex=s).hex, "Tải lại trang rồi thử lại")
+        lane_id = read_field("lane_id", int, "Choose a lane")
+        rid = read_field("request_id", lambda s: UUID(hex=s).hex, "Reload the page and try again")
         plate = read_plate()
         card = code = None
         override = form.get("action") == "override"
         reason = form.get("reason", "").strip()[:255]
         if override and not reason:
-            raise FormError("Cho qua bằng tay thì phải ghi lý do")
+            raise FormError("A reason is required to open by hand")
         if not override:
             if form.get("card", "").strip():
-                card = read_field("card", lambda s: crypto.card_hmac(KEYS, s), "UID thẻ không đúng dạng")
+                card = read_field("card", lambda s: crypto.card_hmac(KEYS, s), "Invalid card UID")
             if form.get("code", "").strip():
                 code = crypto.code_hmac(KEYS, form["code"].strip())
         with db.request_connection(POOLS["cf_guard"], user) as conn:
@@ -486,9 +558,9 @@ def guard_gate():
             cur.execute("SELECT direction FROM v_guard_lanes WHERE lane_id = %s", (lane_id,))
             lane = cur.fetchone()
             cur.close()
-            conn.rollback()                  # đóng transaction đọc, để call_proc được thử lại
+            conn.rollback()                  # close the read transaction so call_proc can retry
             if lane is None:
-                raise FormError("Làn này không hoạt động")
+                raise FormError("This lane is not active")
             entering = lane[0] == "IN"
             ph = crypto.plate_hmac(KEYS, plate)
             if override:
@@ -505,7 +577,7 @@ def guard_gate():
     except (FormError, MySQLError) as e:
         result = {"error": error_text(e)}
         accepted = False
-    # Bị từ chối thì giữ lại biển số để bảo vệ thử cách khác, không giữ thẻ và mã.
+    # If refused, keep the plate so the guard can try another way; never keep card or code.
     keep = {"lane_id": form.get("lane_id", ""), "plate": "" if accepted else form.get("plate", "")[:20]}
     return guard_page(result, keep)
 
@@ -515,20 +587,20 @@ def guard_gate():
 def guard_guest():
     try:
         ph, pe, pm = crypto.plate_columns(KEYS, read_plate())
-        name = request.form.get("visitor_name", "").strip()[:100]
+        name = read_text("visitor_name", 100, "Visitor name is required")
         phone = None
         if request.form.get("phone", "").strip():
             phone = read_field("phone", lambda s: crypto.phone_enc(KEYS, s, "guest_passes.visitor_phone_enc"),
-                               "Số điện thoại không đúng dạng")
-        until = read_field("valid_until", datetime.fromisoformat, "Chưa chọn hạn vé")
-        vtype = read_field("vehicle_type_id", int, "Chưa chọn loại xe")
-        gtype = read_field("person_type_id", int, "Chưa chọn loại khách")
+                               "Invalid phone number")
+        until = read_field("valid_until", datetime.fromisoformat, "Choose an expiry time")
+        vtype = read_field("vehicle_type_id", int, "Choose a vehicle type")
+        gtype = read_field("person_type_id", int, "Choose a visitor type")
         with db.request_connection(POOLS["cf_guard"], session["user_id"]) as conn:
             db.call_proc(conn, "sp_issue_guest_pass",
                          (session["user_id"], ph, pe, pm, vtype, gtype, name, phone, until, None, None))
-        flash(f"Đã cấp vé cho {name}, xe {pm}, tới {until:%H:%M %d/%m}")
-    except (FormError, MySQLError) as e:
-        flash(f"Không cấp được vé: {error_text(e)}")
+        flash(f"Guest pass issued for {name}, vehicle {pm}, valid until {until:%H:%M %d/%m}")
+    except (FormError, MySQLError, ValueError) as e:
+        flash(f"Could not issue guest pass: {error_text(e)}")
     return redirect(url_for("guard_home"))
 
 
@@ -538,12 +610,129 @@ def guard_resolve(aid):
     try:
         with db.request_connection(POOLS["cf_guard"], session["user_id"]) as conn:
             db.call_proc(conn, "sp_resolve_alert", (session["user_id"], aid))
-        flash("Đã xử lý cảnh báo")
+        flash("Alert resolved")
     except MySQLError as e:
-        flash(f"Không xử lý được: {error_text(e)}")
+        flash(f"Could not resolve alert: {error_text(e)}")
     return redirect(url_for("guard_home"))
 
+@app.route("/analyst")
+@login_required("ANALYST")
+def analyst_home():
+    with db.request_connection(POOLS["cf_analyst"], session["user_id"]) as conn:
+        cur = conn.cursor(dictionary=True)
+        cur.execute("SELECT vehicle_type, person_type, COUNT(*) AS n FROM v_an_sessions "
+                    "WHERE exit_time IS NULL GROUP BY vehicle_type, person_type")
+        on_campus = cur.fetchall()
+        cur.execute("SELECT DATE(entry_time) AS day, COUNT(*) AS n FROM v_an_sessions "
+                    "WHERE entry_time >= CURDATE() - INTERVAL 13 DAY "
+                    "GROUP BY DATE(entry_time) ORDER BY day")
+        per_day = cur.fetchall()
+        cur.close()
+    return render_template("analyst/home.html", on_campus=on_campus, per_day=per_day)
+
+@app.route("/owner/codes", methods=["GET", "POST"])
+@login_required("OWNER")
+def owner_codes():
+    if request.method == "POST":
+        try:
+            vid = read_field("vehicle_id", int, "Choose a vehicle")
+            ctype = request.form.get("code_type", "")
+            if ctype not in ("ENTRY", "EXIT"):
+                raise FormError("Choose a code type")
+            token, token_hmac = crypto.new_access_code(KEYS)
+            with db.request_connection(POOLS["cf_owner"], session["user_id"]) as conn:
+                db.call_proc(conn, "sp_create_access_code",
+                             (session["user_id"], vid, ctype, token_hmac, None, None))
+            flash(f"{ctype} code created. Show it to the driver now: {token.reveal()}")
+        except (FormError, MySQLError) as e:
+            flash(f"Could not create code: {error_text(e)}")
+        return redirect(url_for("owner_codes"))
+
+    with db.request_connection(POOLS["cf_owner"], session["user_id"]) as conn:
+        _, vehicles = db.call_proc(conn, "sp_owner_vehicles", (session["user_id"],))
+    with db.request_connection(POOLS["cf_owner"], session["user_id"]) as conn:
+        _, codes = db.call_proc(conn, "sp_owner_codes", (session["user_id"],))
+    return render_template("owner/codes.html",
+                           vehicles=[dict(zip(OWNER_COLS, r)) for r in vehicles],
+                           codes=[dict(zip(CODE_COLS, r)) for r in codes])
+
+@app.route("/owner/codes/<int:cid>/cancel", methods=["POST"])
+@login_required("OWNER")
+def owner_cancel_code(cid):
+    try:
+        with db.request_connection(POOLS["cf_owner"], session["user_id"]) as conn:
+            out, _ = db.call_proc(conn, "sp_revoke_access_code", (session["user_id"], cid, None))
+        flash("Code cancelled" if out[2] else "Code was no longer valid")
+    except MySQLError as e:
+        flash(f"Could not cancel code: {error_text(e)}")
+    return redirect(url_for("owner_codes"))
+
+HISTORY_COLS = ["session_id", "vehicle_id", "plate_masked", "entry_gate", "entry_time",
+                "exit_gate", "exit_time", "entry_credential", "dwell_minutes"]
+
+
+@app.route("/owner/history")
+@login_required("OWNER")
+def owner_history():
+    f_from = request.args.get("from", "").strip()
+    f_to = request.args.get("to", "").strip()
+    try:
+        d_from = datetime.fromisoformat(f_from) if f_from else None
+        d_to = datetime.fromisoformat(f_to) if f_to else None
+    except ValueError:
+        flash("Invalid date filter")
+        d_from = d_to = None
+    with db.request_connection(POOLS["cf_owner"], session["user_id"]) as conn:
+        _, rows = db.call_proc(conn, "sp_owner_history", (session["user_id"], d_from, d_to))
+    return render_template("owner/history.html",
+                           sessions=[dict(zip(HISTORY_COLS, r)) for r in rows],
+                           f_from=f_from, f_to=f_to)
+
+BLACKLIST_COLS = ["blacklist_id", "plate_masked", "reason", "valid_from", "valid_until"]
+
+
+@app.route("/admin/blacklist", methods=["GET", "POST"])
+@login_required("ADMIN")
+def admin_blacklist():
+    if request.method == "POST":
+        try:
+            vid = read_field("vehicle_id", int, "Choose a vehicle")
+            reason = read_text("reason", 255, "Reason is required")
+            with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
+                cur = conn.cursor()
+                cur.execute("INSERT INTO blacklist (vehicle_id, reason) VALUES (%s, %s)",
+                            (vid, reason))
+                conn.commit()
+                cur.close()
+            flash("Vehicle added to the blacklist")
+        except (FormError, MySQLError) as e:
+            flash(f"Could not add to blacklist: {error_text(e)}")
+        return redirect(url_for("admin_blacklist"))
+
+    with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
+        cur = conn.cursor(dictionary=True)
+        cur.execute("SELECT v.vehicle_id, v.plate_masked FROM vehicles v "
+                    "WHERE v.status = 'ACTIVE' ORDER BY v.vehicle_id")
+        vehicles = cur.fetchall()
+        cur.execute("SELECT b.blacklist_id, v.plate_masked, b.reason, b.valid_from, b.valid_until "
+                    "FROM blacklist b JOIN vehicles v ON v.vehicle_id = b.vehicle_id "
+                    "ORDER BY b.blacklist_id DESC LIMIT 200")
+        bans = cur.fetchall()
+        cur.close()
+    return render_template("admin/blacklist.html", vehicles=vehicles, bans=bans,
+                           now=datetime.now())
+
+@app.route("/admin/blacklist/<int:bid>/lift", methods=["POST"])
+@login_required("ADMIN")
+def admin_lift_ban(bid):
+    try:
+        with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
+            out, _ = db.call_proc(conn, "sp_lift_blacklist", (session["user_id"], bid, None))
+        flash("Ban ended" if out[2] == "ENDED" else "Ban deleted (had not started yet)")
+    except MySQLError as e:
+        flash(f"Could not lift ban: {error_text(e)}")
+    return redirect(url_for("admin_blacklist"))
 
 if __name__ == "__main__":
-    # Trang debug của Flask cho chạy code trên máy chủ: chỉ bật khi lập trình (FLASK_DEBUG=1)
+    # Flask debugger runs code on the server: only on when developing (FLASK_DEBUG=1)
     app.run(debug=os.environ.get("FLASK_DEBUG") == "1")
