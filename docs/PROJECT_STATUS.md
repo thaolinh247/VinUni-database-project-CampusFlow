@@ -25,6 +25,7 @@ and 5 describe the security and testing work of Dec 20-23 (branch `feature/secur
 | Scheduled events (FR13) | `sql/jobs.sql`, `sql/events.sql` | done; OVERSTAY and EXPIRED_PASS alerts, cleanup of expired codes, every minute (T1–T3, C12, R32) |
 | Reports (FR12, FR14, FR15) | `sql/reports_traffic.sql`, `sql/check_reports.sql`, `sim/check_reports.py` | done; 13 report statements match totals recomputed from the base tables at 100k gate events |
 | Indexes / benchmark | `sql/indexes.sql`, `sim/generate_history.py`, `sim/benchmark.py`, `docs/benchmark/` | done; measured before and after the indexes at 10k and 100k gate events; the `*_mysql84.txt` files are on MySQL 8.4.2 (used in the design document), the others on 26.7.0 |
+| Gate latency | `sim/gate_simulator.py`, `docs/benchmark/gate_latency_mysql84.txt` | measured with 1 to 32 concurrent clients on MySQL 8.4.2 |
 
 ---
 
