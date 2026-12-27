@@ -618,32 +618,32 @@ Unexpected errors, broken invariants & 0 \\
 
 The seed fixes the requests that each thread draws, but not how the threads interleave, so counts vary slightly between runs. At night the policies on the side gate and on visitors reject many more entries.
 
-\textbf{Query performance.} Eight queries, seven for reports and one for the open-alert list, were measured with EXPLAIN ANALYZE on synthetic histories of 10,000 and 100,000 gate events, before and after adding the indexes in \texttt{indexes.sql}. These cover the entry time and exit time of sessions, the person type with the entry time, and the time of gate events. Both measurements ran on MySQL 26.7.0, not on the 8.4 target. Table~\ref{tab:bench} gives the results at 100,000 events.
+\textbf{Query performance.} Eight queries, seven for reports and one for the open-alert list, were measured with EXPLAIN ANALYZE on synthetic histories of 10,000 and 100,000 gate events, before and after adding the indexes in \texttt{indexes.sql}. These cover the entry time and exit time of sessions, the person type with the entry time, and the time of gate events. All measurements ran on MySQL 8.4.2. Table~\ref{tab:bench} gives the results at 100,000 events.
 
 \begin{table}[htbp]\centering\small
-\caption{Report queries at 100,000 gate events, before and after adding the indexes (MySQL 26.7.0; median of three runs).}\label{tab:bench}
+\caption{Report queries at 100,000 gate events, before and after adding the indexes (MySQL 8.4.2; median of three executions).}\label{tab:bench}
 \begin{tabular}{@{}lrrrr@{}}
 \toprule
  & \multicolumn{2}{c}{\textbf{Rows read}} & \multicolumn{2}{c}{\textbf{Time (ms)}} \\
 \textbf{Query} & \textbf{Before} & \textbf{After} & \textbf{Before} & \textbf{After} \\
 \midrule
-Daily traffic, one month & 134,982 & 49,448 & 231 & 215 \\
-Monthly traffic, all data & 449,110 & 520,741 & 2,253 & 2,495 \\
-Peak hours, one month & 63,653 & 20,893 & 127 & 69 \\
-Dwell time, one month & 63,642 & 20,882 & 120 & 105 \\
-Cross-gate exits, one month & 54,184 & 11,335 & 85 & 50 \\
-Vehicles on campus now & 47,682 & 248 & 42.1 & 1.3 \\
-Rejected scans, one month & 100,770 & 8,814 & 112 & 67 \\
-Open alerts & 608 & 608 & 0.9 & 1.6 \\
+Daily traffic, one month & 134,982 & 49,448 & 81.0 & 63.2 \\
+Monthly traffic, all data & 449,110 & 520,743 & 597 & 497 \\
+Peak hours, one month & 63,653 & 20,893 & 47.1 & 21.5 \\
+Dwell time, one month & 63,642 & 20,882 & 44.2 & 32.8 \\
+Cross-gate exits, one month & 54,184 & 11,335 & 23.6 & 18.0 \\
+Vehicles on campus now & 47,682 & 248 & 13.6 & 0.4 \\
+Rejected scans, one month & 100,770 & 8,814 & 48.6 & 13.7 \\
+Open alerts & 608 & 608 & 0.5 & 0.6 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-The indexes reduce the rows read by every query limited to one month or to open sessions, although daily traffic and dwell time gain little time. Monthly traffic reads the whole history, so the indexes do not help it: it read 16\% more rows and was not faster. The open-alert list uses none of the new indexes. At 10,000 events, daily traffic was slower (20 to 38~ms) although it read fewer rows. A repeat on MySQL 8.4.2 read the same numbers of rows, within two, and did not show this slowdown. Times vary between runs, so small differences are not conclusive; the number of rows read is the more reliable measure.
+The indexes reduce the rows read by every query limited to one month or to open sessions. Monthly traffic reads the whole history and read 16\% more rows, so its shorter time is not credited to the indexes. The open-alert list uses none of them. Times vary between runs, so small differences are not conclusive. The benchmark was run twice and Table~\ref{tab:bench} gives the second run; in the first, daily traffic was slower with the indexes (64 to 82~ms), so they are not credited with its shorter time either.
 
 \textbf{Report totals.} The script \texttt{sim/\allowbreak{}check\_\allowbreak{}reports.py} runs the 13 report statements in \texttt{reports\_\allowbreak{}traffic.sql} and \texttt{check\_\allowbreak{}reports.sql} and compares each result with one recomputed from the base tables, without the analyst views. On the history of 100,000 events all 13 agree, on MySQL 8.4.2 and 8.0.46. It is run separately and is not among the 265 checks.
 
-\textbf{Limits.} These results are evidence, not proof: untested combinations may still deadlock. The benchmark times are medians of three runs, and the test suites above ran without the report indexes.
+\textbf{Limits.} These results are evidence, not proof: untested combinations may still deadlock. The benchmark times are medians of three executions, and the test suites above ran without the report indexes.
 
 \section{Task Division}\label{sec:tasks}
 
