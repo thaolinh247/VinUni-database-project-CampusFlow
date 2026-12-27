@@ -1,0 +1,41 @@
+Gate throughput and latency, MySQL 8.4.2 with the report indexes loaded (default server settings:
+innodb_flush_log_at_trx_commit = 1, sync_binlog = 1, 128 MB buffer pool).
+Client and server on one virtual machine: 2 virtual CPUs (Intel Xeon 2.30 GHz), 7 GB RAM.
+Latency = one procedure call as the client sees it, retries included; threads send without pause.
+The database was rebuilt before every run. The server ran at UTC, so that the daytime policies applied.
+
+python3 sim/gate_simulator.py --vehicles 200 --guests 40 --requests 10000 --threads N --seed 7 --ephemeral-keys
+
+== round 1
+MySQL 8.4.2, server time 2026-12-27 15:12; 200 vehicles, 40 guests, 10000 requests, 1 threads, seed 7
+10288 gate calls as cf_guard with 1 threads in 39.0s = 264/s; latency p50 3.4 ms, p95 4.3 ms, p99 5.2 ms
+PASS | state invariants hold, every request logged once
+MySQL 8.4.2, server time 2026-12-27 15:13; 200 vehicles, 40 guests, 10000 requests, 4 threads, seed 7
+10305 gate calls as cf_guard with 4 threads in 19.7s = 522/s; latency p50 6.8 ms, p95 11.1 ms, p99 15.7 ms
+PASS | state invariants hold, every request logged once
+MySQL 8.4.2, server time 2026-12-27 15:13; 200 vehicles, 40 guests, 10000 requests, 8 threads, seed 7
+10301 gate calls as cf_guard with 8 threads in 20.0s = 516/s; latency p50 13.9 ms, p95 23.5 ms, p99 31.1 ms
+PASS | state invariants hold, every request logged once
+MySQL 8.4.2, server time 2026-12-27 15:13; 200 vehicles, 40 guests, 10000 requests, 16 threads, seed 7
+10311 gate calls as cf_guard with 16 threads in 20.1s = 513/s; latency p50 27.9 ms, p95 48.4 ms, p99 60.2 ms
+PASS | state invariants hold, every request logged once
+MySQL 8.4.2, server time 2026-12-27 15:14; 200 vehicles, 40 guests, 10000 requests, 32 threads, seed 7
+10310 gate calls as cf_guard with 32 threads in 21.0s = 491/s; latency p50 57.5 ms, p95 102.9 ms, p99 132.9 ms
+PASS | state invariants hold, every request logged once
+== round 2
+MySQL 8.4.2, server time 2026-12-27 15:14; 200 vehicles, 40 guests, 10000 requests, 1 threads, seed 7
+10288 gate calls as cf_guard with 1 threads in 39.5s = 261/s; latency p50 3.5 ms, p95 4.4 ms, p99 5.4 ms
+PASS | state invariants hold, every request logged once
+MySQL 8.4.2, server time 2026-12-27 15:15; 200 vehicles, 40 guests, 10000 requests, 4 threads, seed 7
+10296 gate calls as cf_guard with 4 threads in 18.3s = 564/s; latency p50 6.3 ms, p95 10.1 ms, p99 14.3 ms
+PASS | state invariants hold, every request logged once
+MySQL 8.4.2, server time 2026-12-27 15:15; 200 vehicles, 40 guests, 10000 requests, 8 threads, seed 7
+10300 gate calls as cf_guard with 8 threads in 19.9s = 517/s; latency p50 13.7 ms, p95 23.3 ms, p99 33.2 ms
+PASS | state invariants hold, every request logged once
+MySQL 8.4.2, server time 2026-12-27 15:16; 200 vehicles, 40 guests, 10000 requests, 16 threads, seed 7
+10305 gate calls as cf_guard with 16 threads in 21.8s = 472/s; latency p50 30.4 ms, p95 51.8 ms, p99 66.0 ms
+PASS | state invariants hold, every request logged once
+MySQL 8.4.2, server time 2026-12-27 15:16; 200 vehicles, 40 guests, 10000 requests, 32 threads, seed 7
+10329 gate calls as cf_guard with 32 threads in 22.5s = 459/s; latency p50 61.6 ms, p95 112.3 ms, p99 142.2 ms
+        1  REJECTED PASS_INVALID
+PASS | state invariants hold, every request logged once

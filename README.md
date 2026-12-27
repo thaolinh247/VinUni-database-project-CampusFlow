@@ -141,7 +141,7 @@ Relationships (summary):
 │   ├── ERD_schema.md          # relational schema (generated), constraints, rules, normalization
 │   ├── ERD_giai_thich.md      # ERD explanation (Vietnamese)
 │   ├── test_plan.md           # procedure-level and security test plan
-│   ├── benchmark/             # report queries before / after indexes.sql, at 10k and 100k gate events
+│   ├── benchmark/             # report queries before / after indexes.sql, at 10k and 100k gate events; gate latency
 │   └── erd/
 │       ├── campusflow_physical_erd.png
 │       ├── campusflow.dbml    # for dbdiagram.io
