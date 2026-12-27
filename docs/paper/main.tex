@@ -85,7 +85,7 @@ Pham Thao Linh & V202502127 \\
 
 \section{Overview}
 
-CampusFlow is a vehicle access management system for the gates of VinUniversity. The university operates two vehicle gates, and more may be added. Campus security confirmed that a vehicle must currently exit through the gate it entered; the gates do not share data. CampusFlow introduces one MySQL database shared by every gate. Authorization is attached to the vehicle and its current parking session, not to a gate. A vehicle can therefore exit through any active gate with a valid credential: the owner's card, a short-lived QR access code created by the owner for another driver, or a temporary pass issued by a guard.
+CampusFlow is a vehicle access management system for the gates of VinUniversity. The university operates two vehicle gates, and more may be added. Campus security confirmed that a vehicle must currently exit through the gate it entered; the gates do not share data. CampusFlow introduces one MySQL database shared by every gate. Authorization is attached to the vehicle and its current parking session, not to a gate. A vehicle can therefore exit through any active gate with a valid credential: the owner's card, a short-lived access code created by the owner for another driver, or a temporary pass issued by a guard.
 
 Parking slot allocation is out of scope, as the university does not limit parking capacity. Camera and card-reader hardware is not integrated; a gate simulator calls the same stored procedures a real gate would. The target platform is MySQL 8.4 LTS with a Python Flask web application. All scripts, including the full DDL, procedures, triggers and tests, are available at \url{https://github.com/thaolinh247/VinUni-database-project-CampusFlow}.
 
@@ -155,7 +155,7 @@ The following invariants must hold in every committed state, including under con
 \item \textbf{Statuses.} Status attributes store only facts that cannot be derived; expiry, for example, is computed from validity intervals.
 \end{itemize}
 
-Entry checks whether a vehicle may come in; exit checks the presented credential and that the authorization used at entry has not been suspended or revoked. It does not identify a delegated driver, and it ignores the validity intervals of permits and passes, so an expired permit or pass never traps a vehicle on campus (Table~\ref{tab:checks}). A permit that expires at midnight, for example, does not prevent an exit at 00:10, whereas a suspended permit does.
+Entry checks whether a vehicle may come in; exit checks the presented credential and that the authorization used at entry has not been suspended or revoked. It does not identify a delegated driver, and it ignores the validity intervals of permits and passes, so expiry alone does not block the owner's card, a valid code already issued, or a guest's exit (Table~\ref{tab:checks}). A permit that expires at midnight, for example, does not prevent an exit at 00:10, whereas a suspended permit does.
 
 \begin{table}[htbp]\centering\small
 \caption{Checks at entry and exit. A guard override at entry replaces only the card or code: the vehicle must still be registered, with an active owner and a valid permit, and the lane, gate, ban, open-session and policy checks still apply. At exit it replaces every check except lane, gate and vehicle.}\label{tab:checks}
@@ -544,11 +544,11 @@ Licence plates, card identifiers, access codes and telephone numbers are transfo
 \textbf{Value} & \textbf{Stored as} & \textbf{Used for} \\
 \midrule
 Licence plate & \texttt{plate\_\allowbreak{}hmac} (HMAC-SHA256~\cite{rfc2104}) & Lookup at the gate \\
- & \texttt{plate\_\allowbreak{}enc} (AES-256-GCM) & Display to authorized users \\
+ & \texttt{plate\_\allowbreak{}enc} (AES-256-GCM) & Recovery of the full plate with the key; not shown in the current web pages \\
  & \texttt{plate\_\allowbreak{}masked}, for example 30A-***45 & Display to guards, without a key \\
 Card identifier & \texttt{card\_\allowbreak{}uid\_\allowbreak{}hmac} (HMAC-SHA256) & Lookup at the gate \\
 Access code & \texttt{code\_\allowbreak{}hmac} (HMAC-SHA256) of a 128-bit random token & Lookup; token shown to the owner once \\
-Telephone number & \texttt{phone\_\allowbreak{}enc}, \texttt{visitor\_\allowbreak{}phone\_\allowbreak{}enc} (AES-256-GCM) & Display only \\
+Telephone number & \texttt{phone\_\allowbreak{}enc}, \texttt{visitor\_\allowbreak{}phone\_\allowbreak{}enc} (AES-256-GCM) & Recovery of the number with the key; not shown in the current web pages \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -568,7 +568,7 @@ Telephone number & \texttt{phone\_\allowbreak{}enc}, \texttt{visitor\_\allowbrea
 
 \section{Testing}\label{sec:testing}
 
-Twelve automated suites with 262 checks, followed by a run of the gate simulator, all pass on the target release line (MySQL 8.4.2) and also on MySQL 8.0.46 (Table~\ref{tab:tests}). The script \texttt{run\_\allowbreak{}all\_\allowbreak{}tests.\allowbreak{}sh} rebuilds the database, runs everything and stops with an error code at the first suite that fails. A check is one SQL statement in the first suite, one race scenario in the two concurrency suites, and one test case elsewhere.
+Twelve automated suites with 263 checks, followed by a run of the gate simulator, all pass on the target release line (MySQL 8.4.2) and also on MySQL 8.0.46 (Table~\ref{tab:tests}). The script \texttt{run\_\allowbreak{}all\_\allowbreak{}tests.\allowbreak{}sh} rebuilds the database, runs everything and stops with an error code at the first suite that fails. A check is one SQL statement in the first suite, one race scenario in the two concurrency suites, and one test case elsewhere.
 
 \begin{table}[htbp]\centering\small
 \caption{Test suites and results (identical on MySQL 8.4.2 and 8.0.46).}\label{tab:tests}
@@ -585,10 +585,10 @@ Admin procedures & Vehicle registration, banned plates, permit status, audit of 
 Caller identity & User-specific procedures refuse other callers, also on a replay, and change nothing & 7 \\
 Owner isolation & Owners see only their own vehicles, history and codes & 8 \\
 Least privilege & Exact grants per role, and real logins with the five accounts; procedures run as the locked account \texttt{cf\_definer} & 10 \\
-Web application & Login, roles, cross-site requests, escaping of user text, guard pages & 14 \\
+Web application & Login, roles, cross-site requests, escaping of user text, adding and editing a person, guard pages & 15 \\
 Connection reuse and retry & No user or unfinished transaction leaks to the next request; bounded retry after a deadlock or lock-wait timeout & 9 \\
 Encryption & Keys, normalization, digests, tampering, key rotation & 12 \\
-\textbf{Total} &  & \textbf{262} \\
+\textbf{Total} &  & \textbf{263} \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -618,13 +618,36 @@ Unexpected errors, broken invariants & 0 \\
 
 The seed fixes the requests that each thread draws, but not how the threads interleave, so counts vary slightly between runs. At night the policies on the side gate and on visitors reject many more entries.
 
-\textbf{Query performance.} Eight queries, seven for reports and one for the open-alert list, were measured with EXPLAIN ANALYZE on synthetic histories of 10,000 and 100,000 gate events, before and after adding the indexes in \texttt{indexes.sql}. These cover the entry time and exit time of sessions, the person type with the entry time, and the time of gate events. Both measurements ran on MySQL 26.7.0, not on the 8.4 target. At 100,000 events, the median time to count vehicles on campus fell from 42.1 to 1.3~ms, with 248 rows read instead of 47,682. Over one month of data, peak hours fell from 127 to 69~ms, cross-gate exits from 85 to 50~ms and rejected scans from 112 to 67~ms. Dwell time (120 to 105~ms) and daily traffic (231 to 215~ms) changed little, and at 10,000 events daily traffic was slower (20 to 38~ms). Monthly traffic over the whole history did not improve (2.3 to 2.5~s), because it reads every session. The open-alert list uses none of the new indexes: it read 608 rows in both runs and took 0.9 and 1.6~ms. Times vary between runs, so small differences are not conclusive; the number of rows read is the more reliable measure.
+\textbf{Query performance.} Eight queries, seven for reports and one for the open-alert list, were measured with EXPLAIN ANALYZE on synthetic histories of 10,000 and 100,000 gate events, before and after adding the indexes in \texttt{indexes.sql}. These cover the entry time and exit time of sessions, the person type with the entry time, and the time of gate events. Both measurements ran on MySQL 26.7.0, not on the 8.4 target. Table~\ref{tab:bench} gives the results at 100,000 events.
+
+\begin{table}[htbp]\centering\small
+\caption{Report queries at 100,000 gate events, before and after adding the indexes (MySQL 26.7.0; median of three runs).}\label{tab:bench}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{\textbf{Rows read}} & \multicolumn{2}{c}{\textbf{Time (ms)}} \\
+\textbf{Query} & \textbf{Before} & \textbf{After} & \textbf{Before} & \textbf{After} \\
+\midrule
+Daily traffic, one month & 134,982 & 49,448 & 231 & 215 \\
+Monthly traffic, all data & 449,110 & 520,741 & 2,253 & 2,495 \\
+Peak hours, one month & 63,653 & 20,893 & 127 & 69 \\
+Dwell time, one month & 63,642 & 20,882 & 120 & 105 \\
+Cross-gate exits, one month & 54,184 & 11,335 & 85 & 50 \\
+Vehicles on campus now & 47,682 & 248 & 42.1 & 1.3 \\
+Rejected scans, one month & 100,770 & 8,814 & 112 & 67 \\
+Open alerts & 608 & 608 & 0.9 & 1.6 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The indexes reduce the rows read by every query limited to one month or to open sessions, although daily traffic and dwell time gain little time. Monthly traffic reads the whole history, so the indexes do not help it: it read 16\% more rows and was not faster. The open-alert list uses none of the new indexes. At 10,000 events, daily traffic was slower (20 to 38~ms) although it read fewer rows. A repeat on MySQL 8.4.2 read the same numbers of rows, within two, and did not show this slowdown. Times vary between runs, so small differences are not conclusive; the number of rows read is the more reliable measure.
+
+\textbf{Report totals.} The script \texttt{sim/\allowbreak{}check\_\allowbreak{}reports.py} runs the 13 report statements in \texttt{reports\_\allowbreak{}traffic.sql} and \texttt{check\_\allowbreak{}reports.sql} and compares each result with one recomputed from the base tables, without the analyst views. On the history of 100,000 events all 13 agree, on MySQL 8.4.2 and 8.0.46. It is run separately and is not among the 263 checks.
 
 \textbf{Limits.} These results are evidence, not proof: untested combinations may still deadlock. The benchmark times are medians of three runs, and the test suites above ran without the report indexes.
 
 \section{Task Division}\label{sec:tasks}
 
-Table~\ref{tab:tasks} gives each member's responsibilities. Table~\ref{tab:status} shows where each requirement is implemented and how it is verified.
+Table~\ref{tab:tasks} gives each member's responsibilities. At the date of this document, the administration pages for policies and gates and the analyst charts are not finished; the analyst page shows tables. Table~\ref{tab:status} shows where each requirement is implemented and how it is verified.
 
 \begin{table}[!htbp]\centering\small
 \caption{Task division.}\label{tab:tasks}
@@ -632,10 +655,10 @@ Table~\ref{tab:tasks} gives each member's responsibilities. Table~\ref{tab:statu
 \toprule
 \textbf{Member} & \textbf{Role} & \textbf{Responsibilities} \\
 \midrule
-Nguyen Minh Quyen & Database Architect & Requirements, ERD, normalization and DDL; procedures for entry, exit, codes, passes, permits and sales; scheduled events; owner web pages; constraint and concurrency tests \\
-Huynh Le Hoang Ngoc & Security \& Testing & Role accounts, privileges, role views and audit triggers; registration, ban and alert procedures; encryption; gate simulator; guard web pages; security tests \\
-Pham Thao Linh & Analytics \& Performance & Analytical views; synthetic data of 10,000 and 100,000 gate events; traffic, peak-hour, dwell-time, cross-gate and delivery reports; index selection and EXPLAIN benchmarks \\
-Le Hai Ngoc & Web Developer & Flask application and role-based login; administration pages for people, vehicles, permits, policies, gates and bans; charts and dashboards for administrators and analysts \\
+Nguyen Minh Quyen & Database Architect & Requirements, ERD, normalization and DDL; procedures for entry, exit, codes, passes, permits and sales; constraint, procedure and concurrency tests; design document and ERD figures \\
+Huynh Le Hoang Ngoc & Security \& Testing & Role accounts, privileges, views, audit triggers and encryption; registration, ban and alert procedures and scheduled jobs; gate simulator and security tests; guard web pages (with Le Hai Ngoc) \\
+Pham Thao Linh & Analytics \& Performance & Synthetic histories of 10,000 and 100,000 gate events; daily, monthly and yearly traffic reports; peak-hour, dwell-time, cross-gate and delivery reports; index selection and EXPLAIN benchmarks \\
+Le Hai Ngoc & Web Developer & Flask application and role-based login; administration pages for people, vehicles, permits, policies, gates and bans; owner pages for vehicles, codes and history; administrator and analyst dashboards \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -650,9 +673,9 @@ FR1--FR6 & Gate and override procedures & Procedure and concurrency suites, simu
 FR7--FR9 & Access-code and guest-pass procedures & Procedure and concurrency suites \\
 FR10 & Admin procedures, column-level grants & Admin, audit and privilege suites \\
 FR11 & Owner procedures & Owner isolation suite \\
-FR12 & Guard and analyst views & Privilege suite (access only) \\
+FR12 & Guard and analyst views & Privilege suite (access); analyst totals recomputed from the base tables \\
 FR13 & Views; expired pass detected at exit; two scheduled jobs, run every minute & Procedure and concurrency suites \\
-FR14, FR15 & Analyst views, SQL reports & Not yet tested \\
+FR14, FR15 & Analyst views, SQL reports & Totals recomputed from the base tables on 100,000 events; all matched \\
 FR16 & Role accounts, login lookup, web login & Privilege and web suites \\
 \bottomrule
 \end{tabular}

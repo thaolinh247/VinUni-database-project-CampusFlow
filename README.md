@@ -157,7 +157,8 @@ Relationships (summary):
 ├── sim/
 │   ├── gate_simulator.py      # multi-threaded gate requests through the gate procedures
 │   ├── generate_history.py    # synthetic history of 10k / 100k gate events for reports and benchmarks
-│   └── benchmark.py           # EXPLAIN ANALYZE of the report queries, saved in docs/benchmark/
+│   ├── benchmark.py           # EXPLAIN ANALYZE of the report queries, saved in docs/benchmark/
+│   └── check_reports.py       # compares every report with totals recomputed from the base tables
 └── sql/
     ├── schema.sql             # DDL + integrity triggers (drops and recreates `campusflow`)
     ├── seed_minimal.sql       # lookup data, gates, lanes, access policies
@@ -241,6 +242,8 @@ python3 sim/generate_history.py --events 10000
 python3 sim/benchmark.py before_10k
 mysql -u root -p campusflow < sql/indexes.sql
 python3 sim/benchmark.py after_10k
+#    Report totals against the base tables, on the same data:
+python3 sim/check_reports.py
 ```
 
 `--seed N` repeats the same plates and cards, so with the keys from `.env` a second run with the same seed needs a clean database (step 1 again); otherwise it stops with a `Duplicate entry` error. Without `--seed`, or with `--ephemeral-keys`, no reset is needed.
@@ -280,10 +283,10 @@ python3 sql/to_dbml.py      # docs/erd/campusflow.dbml
 
 | Member | Role | Responsibilities |
 |---|---|---|
-| Nguyen Minh Quyen | Database Architect | Requirements, ERD, normalization, DDL, entry/exit stored procedures, scheduled events, owner pages |
-| Huynh Le Hoang Ngoc | Security & Testing | MySQL roles and grants, hashing and encryption, triggers, gate simulator, guard pages, security tests |
-| Pham Thao Linh | Analytics & Performance | Synthetic data, views, window-function reports, indexing, `EXPLAIN` benchmarks |
-| Le Hai Ngoc | Web Developer | Flask backend, role-based login, admin CRUD pages, dashboards |
+| Nguyen Minh Quyen | Database Architect | Requirements, ERD, normalization, DDL, procedures for gates, codes, passes, permits and sales, constraint and concurrency tests, design document |
+| Huynh Le Hoang Ngoc | Security & Testing | MySQL roles and grants, views, triggers, encryption, admin procedures, scheduled jobs, gate simulator, security tests, guard pages (with Le Hai Ngoc) |
+| Pham Thao Linh | Analytics & Performance | Synthetic data, traffic reports with window functions, peak-hour / dwell-time / cross-gate / delivery reports, indexing, `EXPLAIN` benchmarks |
+| Le Hai Ngoc | Web Developer | Flask backend, role-based login, admin CRUD pages, owner pages, admin and analyst dashboards |
 
 ---
 

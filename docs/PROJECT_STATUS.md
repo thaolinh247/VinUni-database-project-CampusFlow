@@ -20,7 +20,7 @@ Dec 20-22 (branch `feature/security-testing`), what changed, and what is still o
 | Roles and grants | `sql/roles.sql`, `sql/create_accounts.py` | **new**; five least-privilege roles and login accounts |
 | Application layer | `app/config.py`, `app/crypto.py`, `app/db.py` | **new**; connection settings, HMAC / AES-GCM, pooled connections per role |
 | Gate simulator | `sim/gate_simulator.py` | **new**; multi-threaded gate traffic through the real procedures |
-| Tests | `sql/run_all_tests.sh` (13 suites) | 262 automated checks + a simulator run, all passing on MySQL 8.4.2 and 8.0.46 |
+| Tests | `sql/run_all_tests.sh` (13 suites) | 263 automated checks + a simulator run, all passing on MySQL 8.4.2 and 8.0.46 |
 | Web app (Flask) | `app/web.py`, `app/templates/` | login, admin (people, vehicles, permits, dashboard), guard (scan, override, guest pass, alerts), owner vehicle list; still open: admin policies / gates / bans, owner history and codes, analyst page |
 | Scheduled events (FR13) | `sql/jobs.sql`, `sql/events.sql` | done; OVERSTAY and EXPIRED_PASS alerts, cleanup of expired codes, every minute (T1–T3, C12, R32) |
 | Indexes / benchmark | — | not started; the simulator can generate 10k / 100k gate events |
