@@ -1,11 +1,11 @@
-# CampusFlow — project status (Dec 23, 2026)
+# CampusFlow — project status (Dec 27, 2026)
 
 COMP3030 final project. One MySQL database shared by every campus gate: access control
 lives in the data, so a vehicle can leave through any gate and the database itself
 guarantees one open session per vehicle, even when gates race.
 
-This page sums up where the project stands after the security and testing work of
-Dec 20-22 (branch `feature/security-testing`), what changed, and what is still open.
+Sections 1 and 6 give the state on Dec 27: what exists and what is still open. Sections 2, 3
+and 5 describe the security and testing work of Dec 20-23 (branch `feature/security-testing`).
 
 ---
 
@@ -21,9 +21,10 @@ Dec 20-22 (branch `feature/security-testing`), what changed, and what is still o
 | Application layer | `app/config.py`, `app/crypto.py`, `app/db.py` | **new**; connection settings, HMAC / AES-GCM, pooled connections per role |
 | Gate simulator | `sim/gate_simulator.py` | **new**; multi-threaded gate traffic through the real procedures |
 | Tests | `sql/run_all_tests.sh` (13 suites) | 265 automated checks + a simulator run, all passing on MySQL 8.4.2 and 8.0.46 |
-| Web app (Flask) | `app/web.py`, `app/templates/` | login, admin (people, vehicles, permits, dashboard), guard (scan, override, guest pass, alerts), owner vehicle list; still open: admin policies / gates / bans, owner history and codes, analyst page |
+| Web app (Flask) | `app/web.py`, `app/templates/` | done: login, admin (people, vehicles, permits, bans, dashboard with charts), guard (scan, override, guest pass, alerts), owner (vehicles, access codes as QR images, history), analyst overview with tables; still open: admin pages for policies, gates and lanes, analyst charts |
 | Scheduled events (FR13) | `sql/jobs.sql`, `sql/events.sql` | done; OVERSTAY and EXPIRED_PASS alerts, cleanup of expired codes, every minute (T1–T3, C12, R32) |
-| Indexes / benchmark | — | not started; the simulator can generate 10k / 100k gate events |
+| Reports (FR12, FR14, FR15) | `sql/reports_traffic.sql`, `sql/check_reports.sql`, `sim/check_reports.py` | done; 13 report statements match totals recomputed from the base tables at 100k gate events |
+| Indexes / benchmark | `sql/indexes.sql`, `sim/generate_history.py`, `sim/benchmark.py`, `docs/benchmark/` | done; measured before and after the indexes at 10k and 100k gate events; the `*_mysql84.txt` files are on MySQL 8.4.2 (used in the design document), the others on 26.7.0 |
 
 ---
 
@@ -169,8 +170,7 @@ The MySQL server must run in campus time: `time_zone = '+07:00'`.
   new reject reason `OWNER_INACTIVE`; never test `if user_id:` (the system actor is 0);
   login = `cf_auth` pool + `sp_auth_lookup` + bcrypt check; gates must send a new
   `request_id` after `REQUEST_CONFLICT`.
-- **Analytics:** analyst views are `v_an_sessions`, `v_an_events`, `v_an_alerts`; names and
-  columns are a proposal to confirm. Group person-type statistics by the type at entry.
+- **Analytics:** analyst views are `v_an_sessions`, `v_an_events`, `v_an_alerts`. Group person-type statistics by the type at entry.
   Bulk-loading persons / cards as root adds one audit row each (system actor).
 - **After a schema change:** regenerate `campusflow.dbml`, and rerun the scripts in
   `docs/erd/figures/` (`erd_physical.py` draws `docs/erd/campusflow_physical_erd.png`).
@@ -179,7 +179,5 @@ The MySQL server must run in campus time: `time_zone = '+07:00'`.
 
 | Item | Status |
 |---|---|
-| Analyst view names | to confirm with the reports owner |
 | Separate gate account (`cf_gate`) | not split; the simulator and guard web share `cf_guard` |
-| Indexes and EXPLAIN ANALYZE at 10k / 100k events | next step; simulator ready |
-| Flask web app | admin policies / gates / lanes / bans; owner history and codes; analyst page (logging in as ANALYST gives an error page until it exists). Login has no limit on failed attempts |
+| Flask web app | admin pages for policies, gates and lanes; charts on the analyst page. Login has no limit on failed attempts |
