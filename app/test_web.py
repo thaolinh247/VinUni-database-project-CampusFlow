@@ -79,8 +79,9 @@ def scan(b, lane, plate, rid=None, **fields):
 
 
 def routes(method):
+    # index ('/') is public: it only redirects to the login page
     for rule in web.app.url_map.iter_rules():
-        if method in rule.methods and rule.endpoint not in ('static', 'login', 'logout'):
+        if method in rule.methods and rule.endpoint not in ('static', 'index', 'login', 'logout'):
             yield rule.endpoint, re.sub(r'<[^>]+>', '1', rule.rule)
 
 
@@ -122,6 +123,24 @@ def _(c):
     email = uid('own') + '@test.invalid'
     b.post('/admin/persons', data={**form, 'email': email}, headers={'Origin': 'http://localhost'})
     eq(q1(c, "SELECT COUNT(*) FROM persons WHERE email = %s", (email,)), 1, 'own site')
+
+
+@test('A1 admin adds and edits a person; a blank name or a bad email gives a message and changes nothing')
+def _(c):
+    b = browser(account(c, 'ADMIN')[0])
+    email = uid('a1') + '@test.invalid'
+    form = {'full_name': 'An Test', 'email': email, 'phone': '', 'person_type_id': FACULTY_STAFF}
+    check('Person added' in b.post('/admin/persons', data=form, follow_redirects=True).text, 'add')
+    pid = q1(c, "SELECT person_id FROM persons WHERE email = %s", (email,))
+    edit = {**form, 'full_name': 'An Edited', 'status': 'ACTIVE'}
+    check('Saved' in b.post(f'/admin/persons/{pid}', data=edit, follow_redirects=True).text, 'edit')
+    for bad, message in (({'full_name': '   '}, 'Full name is required'),
+                         ({'email': 'not-an-email'}, 'Enter a valid email address')):
+        for path in ('/admin/persons', f'/admin/persons/{pid}'):
+            r = b.post(path, data={**edit, **bad}, follow_redirects=True)
+            check(message in r.text, f'{path} {bad}')
+    c.rollback()
+    eq(q(c, "SELECT full_name, email FROM persons WHERE person_id = %s", (pid,)), [('An Edited', email)], 'row')
 
 
 @test('W4 login: unknown user, wrong or overlong password and SQL text all give the same answer')
@@ -181,7 +200,7 @@ def _(c):
     r = b.post('/guard/guest', follow_redirects=True,
                data={'plate': new_plate(), 'visitor_name': 'x', 'vehicle_type_id': 99,
                      'person_type_id': DELIVERY, 'valid_until': '2099-01-01T00:00'})
-    check('Không cấp được vé' in r.text, 'message')
+    check('Could not issue guest pass' in r.text, 'message')
     for word in ('fk_', 'FOREIGN KEY', 'campusflow', 'CONSTRAINT'):
         check(word not in r.text, f'{word} on the page')
 
@@ -192,10 +211,10 @@ def _(c):
 def _(c):
     plate, card = owned_vehicle(c)
     b = browser(account(c, 'GUARD')[0])
-    check('CHO VÀO' in scan(b, MAIN_IN, plate, card=card), 'entry')
+    check('ENTER ALLOWED' in scan(b, MAIN_IN, plate, card=card), 'entry')
     page = b.get('/guard').text
     check(web.crypto.mask_plate(plate) in page and plate not in page, 'masked plate only')
-    check('CHO RA' in scan(b, SIDE_OUT, plate, card=card), 'exit at the other gate')
+    check('EXIT ALLOWED' in scan(b, SIDE_OUT, plate, card=card), 'exit at the other gate')
 
 
 @test('G2 sending the same form twice (double click, reload) logs one event and shows the same answer')
@@ -203,7 +222,7 @@ def _(c):
     plate, card = owned_vehicle(c)
     b, rid = browser(account(c, 'GUARD')[0]), secrets.token_hex(16)
     first, second = (scan(b, MAIN_IN, plate, rid=rid, card=card) for _i in range(2))
-    check('CHO VÀO' in first, first)
+    check('ENTER ALLOWED' in first, first)
     eq(second, first, 'answer')
     eq(q1(c, "SELECT COUNT(*) FROM gate_events WHERE request_id = %s", (rid,)), 1, 'events')
     ids = {re.search(r'name="request_id" value="([0-9a-f]{32})"', b.get('/guard').text).group(1) for _i in range(2)}
@@ -216,9 +235,9 @@ def _(c):
     username, _pid = account(c, 'GUARD')
     b = browser(username)
     check('NO_CREDENTIAL' in scan(b, MAIN_IN, plate), 'no card')
-    check('phải ghi lý do' in scan(b, MAIN_IN, plate, action='override', reason='  '), 'reason required')
+    check('reason is required' in scan(b, MAIN_IN, plate, action='override', reason='  '), 'reason required')
     rid = secrets.token_hex(16)
-    check('CHO VÀO' in scan(b, MAIN_IN, plate, rid=rid, action='override', reason='forgot the card'), 'override')
+    check('ENTER ALLOWED' in scan(b, MAIN_IN, plate, rid=rid, action='override', reason='forgot the card'), 'override')
     row = q(c, "SELECT u.username, e.override_reason, a.alert_type FROM gate_events e "
                "JOIN app_users u ON u.user_id = e.guard_user_id JOIN alerts a ON a.event_id = e.event_id "
                "WHERE e.request_id = %s", (rid,))
@@ -237,9 +256,9 @@ def _(c):
     r = b.post('/guard/guest', follow_redirects=True,
                data={'plate': plate, 'visitor_name': 'Shipper', 'phone': '0900000009', 'vehicle_type_id': MOTORCYCLE,
                      'person_type_id': DELIVERY, 'valid_until': '2099-01-01T00:00'})
-    check('Đã cấp vé cho Shipper' in r.text, 'pass issued')
-    check('CHO VÀO' in scan(b, MAIN_IN, plate), 'entry')
-    check('CHO RA' in scan(b, MAIN_OUT, plate), 'exit')
+    check('Guest pass issued for Shipper' in r.text, 'pass issued')
+    check('ENTER ALLOWED' in scan(b, MAIN_IN, plate), 'entry')
+    check('EXIT ALLOWED' in scan(b, MAIN_OUT, plate), 'exit')
 
 
 @test('G5 wrong input gives a message, never an error page, and logs no event')
@@ -248,7 +267,7 @@ def _(c):
     before = q1(c, "SELECT COUNT(*) FROM gate_events")
     for fields in ({'plate': 'abc'}, {'lane': 999}, {'lane': 'x'}, {'card': 'zz'}, {'rid': 'not-an-id'}):
         text = scan(b, **{'lane': MAIN_IN, 'plate': new_plate(), **fields})
-        check('Chưa gửi được' in text, f'{fields}: {text[:80]}')
+        check('Could not send' in text, f'{fields}: {text[:80]}')
     c.rollback()
     eq(q1(c, "SELECT COUNT(*) FROM gate_events"), before, 'events')
 

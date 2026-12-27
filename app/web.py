@@ -1,4 +1,5 @@
 import os
+import re
 from datetime import datetime, timedelta
 from functools import wraps
 from urllib.parse import urlsplit
@@ -15,6 +16,7 @@ KEYS = crypto.load_keys()
 import db              # run from the project root: python app/web.py
 
 DUMMY_HASH = bcrypt.hashpw(b"dummy", bcrypt.gensalt())
+EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 
 POOLS = db.make_pools({
     "cf_guard":   os.environ["CF_DB_PASSWORD_GUARD"],
