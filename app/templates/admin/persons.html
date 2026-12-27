@@ -1,23 +1,61 @@
 {% extends "base.html" %}
 {% block content %}
-<h4 class="mb-3">Người</h4>
-{% for msg in get_flashed_messages() %}<div class="alert alert-info">{{ msg }}</div>{% endfor %}
+<h4 class="mb-3">People</h4>
+
+<form method="get" class="row g-2 mb-3">
+  <div class="col-md-4">
+    <input class="form-control" name="q" value="{{ q }}" placeholder="Search name or email">
+  </div>
+  <div class="col-md-2">
+    <select class="form-select" name="status">
+      <option value="">All statuses</option>
+      <option value="ACTIVE" {% if status_q == 'ACTIVE' %}selected{% endif %}>ACTIVE</option>
+      <option value="INACTIVE" {% if status_q == 'INACTIVE' %}selected{% endif %}>INACTIVE</option>
+    </select>
+  </div>
+  <div class="col-md-3">
+    <select class="form-select" name="person_type_id">
+      <option value="">All types</option>
+      {% for t in types %}<option value="{{ t.person_type_id }}" {% if type_q == t.person_type_id|string %}selected{% endif %}>{{ t.name }}</option>{% endfor %}
+    </select>
+  </div>
+  <input type="hidden" name="sort" value="{{ sort_q }}">
+  <input type="hidden" name="dir" value="{{ dir_q }}">
+  <div class="col-md-3 d-flex gap-2">
+    <button class="btn btn-outline-secondary flex-fill">Filter</button>
+    <a class="btn btn-link" href="{{ url_for('admin_persons') }}">Reset</a>
+  </div>
+</form>
 
 <form method="post" class="row g-2 mb-4 bg-white p-3 border rounded">
-  <div class="col-md-3"><input class="form-control" name="full_name" placeholder="Họ tên" required></div>
+  <div class="col-md-3"><input class="form-control" name="full_name" placeholder="Full name" required></div>
   <div class="col-md-3"><input class="form-control" name="email" type="email" placeholder="Email" required></div>
-  <div class="col-md-2"><input class="form-control" name="phone" placeholder="Điện thoại"></div>
+  <div class="col-md-2"><input class="form-control" name="phone" placeholder="Phone (optional)"></div>
   <div class="col-md-2">
     <select class="form-select" name="person_type_id">
       {% for t in types %}<option value="{{ t.person_type_id }}">{{ t.name }}</option>{% endfor %}
     </select>
   </div>
-  <div class="col-md-2"><button class="btn btn-primary w-100">Thêm</button></div>
+  <div class="col-md-2"><button class="btn btn-primary w-100">Add person</button></div>
 </form>
+
+{% macro sort_link(col, label) -%}
+  {%- set next_dir = 'desc' if sort_q == col and dir_q == 'asc' else 'asc' -%}
+  <a class="text-decoration-none text-dark" href="{{ url_for('admin_persons', q=q, status=status_q, person_type_id=type_q, sort=col, dir=next_dir) }}">
+    {{ label }}{% if sort_q == col %} {{ '▲' if dir_q == 'asc' else '▼' }}{% endif %}
+  </a>
+{%- endmacro %}
 
 <table class="table table-sm table-bordered bg-white">
   <thead class="table-light">
-    <tr><th>ID</th><th>Họ tên</th><th>Email</th><th>Loại</th><th>Trạng thái</th><th></th></tr>
+    <tr>
+      <th>{{ sort_link('id', 'ID') }}</th>
+      <th>{{ sort_link('name', 'Full name') }}</th>
+      <th>{{ sort_link('email', 'Email') }}</th>
+      <th>{{ sort_link('type', 'Type') }}</th>
+      <th>{{ sort_link('status', 'Status') }}</th>
+      <th></th>
+    </tr>
   </thead>
   <tbody>
   {% for p in persons %}
@@ -27,8 +65,10 @@
       <td>{{ p.email }}</td>
       <td>{{ p.name }}</td>
       <td>{{ p.status }}</td>
-      <td><a href="{{ url_for('admin_person_edit', pid=p.person_id) }}">Sửa</a></td>
+      <td><a href="{{ url_for('admin_person_edit', pid=p.person_id) }}">Edit</a></td>
     </tr>
+  {% else %}
+    <tr><td colspan="6" class="text-muted">No people found</td></tr>
   {% endfor %}
   </tbody>
 </table>

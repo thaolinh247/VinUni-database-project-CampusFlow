@@ -26,6 +26,8 @@ Always pass values as parameters (%s), never by formatting the SQL string.
 """
 import contextlib
 import logging
+import random
+import time
 
 from mysql.connector import pooling
 import mysql.connector
@@ -88,12 +90,32 @@ def request_connection(pool, user_id):
             log.exception('returning the connection to the pool failed')
 
 
-def call_proc(conn, proc, args):
-    """Call a procedure; returns (out_args, rows of every result set)."""
-    cur = conn.cursor()
-    try:
-        out = cur.callproc(proc, args)
-        rows = [r for rs in cur.stored_results() for r in rs.fetchall()]
-        return out, rows
-    finally:
-        cur.close()
+RETRY_ERRNOS = (1205, 1213)            # lock wait timeout, deadlock
+CALL_ATTEMPTS = 3
+
+
+def call_proc(conn, proc, args, attempts=CALL_ATTEMPTS):
+    """Call a procedure; returns (out_args, rows of every result set).
+
+    A deadlock or lock wait timeout is retried with the same arguments, up to `attempts` calls
+    in all, after a short random pause. That is safe because every writing procedure is one
+    transaction and rolls it back on an error; for the gates the request_id stays the same, so
+    even a call that did commit is replayed, not repeated. Refusals (SQLSTATE 45000) and other
+    errors are raised at once. Inside a transaction the caller already opened there is no retry:
+    the rollback would silently drop the caller's own statements."""
+    if conn.in_transaction:
+        attempts = 1
+    for attempt in range(1, attempts + 1):
+        cur = conn.cursor()
+        try:
+            out = cur.callproc(proc, args)
+            rows = [r for rs in cur.stored_results() for r in rs.fetchall()]
+            return out, rows
+        except mysql.connector.Error as e:
+            if e.errno not in RETRY_ERRNOS or attempt == attempts:
+                raise
+            log.warning('%s: error %s, retry %d of %d', proc, e.errno, attempt, attempts - 1)
+        finally:
+            cur.close()
+        conn.rollback()
+        time.sleep(random.uniform(0.02, 0.1) * attempt)

@@ -1,0 +1,277 @@
+"""Web tests: the guard pages and the security rules every page must follow (app/web.py).
+
+Runs the real Flask app through its test client, with the real cf_* accounts, created for the
+run with random passwords and dropped at the end (like sql/test_permissions.py; needs
+CF_TEST_ACCOUNTS=recreate when cf_* accounts already exist). Keys are random too.
+W1 and W2 walk over every route of the app, so pages added later are covered without a change
+here, as long as their path starts with the role: /admin, /guard, /owner or /analyst.
+
+    CF_TEST_ACCOUNTS=recreate python3 app/test_web.py     # fresh database with roles.sql loaded
+"""
+import base64
+import os
+import re
+import secrets
+import sys
+import warnings
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), 'sql')]
+warnings.filterwarnings('ignore', category=DeprecationWarning)
+import bcrypt  # noqa: E402
+from sec_testlib import *  # noqa: E402,F401,F403
+from create_accounts import ACCOUNTS, create_accounts, drop_accounts  # noqa: E402
+
+PW = {login: secrets.token_urlsafe(24) for login in ACCOUNTS}
+os.environ.update({'CF_DB_PASSWORD_' + login[3:].upper(): pw for login, pw in PW.items()})
+os.environ.update({name: base64.b64encode(os.urandom(32)).decode() for name in
+                   ('CF_HMAC_PLATE_KEY', 'CF_HMAC_CARD_KEY', 'CF_HMAC_CODE_KEY', 'CF_ENC_KEY')},
+                  CF_ENC_KEY_ID='1', CF_ENC_OLD_KEYS='', FLASK_SECRET_KEY=secrets.token_hex(32))
+os.environ.pop('FLASK_DEBUG', None)
+
+suite = Suite()
+test = suite.test
+ROLES = ('ADMIN', 'GUARD', 'OWNER', 'ANALYST')
+WEB_PW = 'a-test-password'
+WEB_HASH = bcrypt.hashpw(WEB_PW.encode(), bcrypt.gensalt(4)).decode()
+web = None                       # imported in main(), once the accounts exist
+_serial = iter(range(10001, 99999))
+
+
+# ---------------------------------------------------------------- fixtures
+
+def account(c, role, name='Test person'):
+    pid = ex(c, "INSERT INTO persons (person_type_id, full_name, email) VALUES (%s,%s,%s)",
+             (FACULTY_STAFF, name, uid('p') + '@test.invalid'))
+    username = uid('web')
+    ex(c, "INSERT INTO app_users (person_id, username, password_hash, role) VALUES (%s,%s,%s,%s)",
+       (pid, username, WEB_HASH, role))
+    return username, pid
+
+
+def browser(username=None):
+    b = web.app.test_client()
+    if username:
+        r = b.post('/login', data={'username': username, 'password': WEB_PW})
+        eq(r.status_code, 302, 'login')
+    return b
+
+
+def new_plate():
+    return f'30X-{next(_serial)}'
+
+
+def owned_vehicle(c):
+    """(plate, card UID) of a registered vehicle with a permit, stored with the app's keys."""
+    adm, plate, card = admin(c), new_plate(), secrets.token_hex(7)
+    pid = person(c)
+    ex(c, "INSERT INTO cards (person_id, card_uid_hmac) VALUES (%s,%s)", (pid, web.crypto.card_hmac(web.KEYS, card)))
+    vid = call(c, 'sp_register_vehicle', adm, pid, CAR, *web.crypto.plate_columns(web.KEYS, plate), None)[6]
+    call(c, 'sp_issue_permit', adm, vid, None, None, None)
+    return plate, card
+
+
+def scan(b, lane, plate, rid=None, **fields):
+    data = {'lane_id': lane, 'plate': plate, 'request_id': rid or secrets.token_hex(16), 'action': 'scan'}
+    r = b.post('/guard/gate', data={**data, **fields})
+    eq(r.status_code, 200, 'gate page')
+    return re.sub(r'\s+', ' ', re.search(r'role="status">(.*?)<div class="row', r.text, re.S).group(1))
+
+
+def routes(method):
+    for rule in web.app.url_map.iter_rules():
+        if method in rule.methods and rule.endpoint not in ('static', 'login', 'logout'):
+            yield rule.endpoint, re.sub(r'<[^>]+>', '1', rule.rule)
+
+
+# ---------------------------------------------------------------- every page
+
+@test('W1 every page and form needs a login')
+def _(c):
+    n = 0
+    for method in ('GET', 'POST'):
+        for _name, path in routes(method):
+            r = browser().open(path, method=method)
+            check(r.status_code == 302 and r.location.endswith('/login'), f'{method} {path}: {r.status_code}')
+            n += 1
+    check(n >= 15, f'only {n} routes seen')
+
+
+@test('W2 every page and form of one role is refused (403) to the other three')
+def _(c):
+    who = {role: browser(account(c, role)[0]) for role in ROLES}
+    for method in ('GET', 'POST'):
+        for _name, path in routes(method):
+            owner = path.split('/')[1].upper()
+            if owner == 'DASHBOARD':             # sends each role to its own home page
+                continue
+            check(owner in ROLES, f'{path}: start the path with the role, so that this test can check it')
+            for role in ROLES:
+                if role != owner:
+                    eq(who[role].open(path, method=method).status_code, 403, f'{role} {method} {path}')
+
+
+@test('W3 a form sent from another site is refused and changes nothing; the own site is accepted')
+def _(c):
+    b = browser(account(c, 'ADMIN')[0])
+    form = {'full_name': 'x', 'phone': '', 'person_type_id': FACULTY_STAFF}
+    for headers in ({'Origin': 'https://evil.example'}, {'Origin': 'null'}, {'Referer': 'https://evil.example/x'}):
+        email = uid('csrf') + '@test.invalid'
+        eq(b.post('/admin/persons', data={**form, 'email': email}, headers=headers).status_code, 403, str(headers))
+        eq(q1(c, "SELECT COUNT(*) FROM persons WHERE email = %s", (email,)), 0, 'rows')
+    email = uid('own') + '@test.invalid'
+    b.post('/admin/persons', data={**form, 'email': email}, headers={'Origin': 'http://localhost'})
+    eq(q1(c, "SELECT COUNT(*) FROM persons WHERE email = %s", (email,)), 1, 'own site')
+
+
+@test('W4 login: unknown user, wrong or overlong password and SQL text all give the same answer')
+def _(c):
+    username, _pid = account(c, 'GUARD')
+    pages = set()
+    for name, pw in ((username, 'wrong'), ('nobody', 'wrong'), (username, 'x' * 100), ('nobody', 'x' * 100),
+                     ("' OR '1'='1", 'x'), (username + "' -- ", WEB_PW)):
+        r = web.app.test_client().post('/login', data={'username': name, 'password': pw})
+        eq(r.status_code, 200, f'{name[:12]!r}')
+        pages.add(r.text)
+    eq(len(pages), 1, 'different answers')
+
+
+@test('W5 cookie: HttpOnly, SameSite=Lax, forged or edited cookies are not a login; pages are not cached')
+def _(c):
+    b = web.app.test_client()
+    username, _pid = account(c, 'GUARD')
+    r = b.post('/login', data={'username': username, 'password': WEB_PW})
+    cookie = r.headers['Set-Cookie']
+    check('HttpOnly' in cookie and 'SameSite=Lax' in cookie, cookie.split(';', 1)[1])
+    eq(b.get('/guard').headers['Cache-Control'], 'no-store', 'Cache-Control')
+    value = cookie.split('=', 1)[1].split(';')[0]
+    forged = web.app.test_client()
+    forged.set_cookie('session', ('A' if value[0] != 'A' else 'B') + value[1:])
+    eq(forged.get('/guard').status_code, 302, 'edited cookie')
+
+
+@test('W6 an account disabled, or a person deactivated, while logged in loses access at once')
+def _(c):
+    for sql, by_person in (("UPDATE app_users SET is_active = FALSE WHERE username = %s", False),
+                           ("UPDATE persons SET status = 'INACTIVE' WHERE person_id = %s", True)):
+        username, pid = account(c, 'ADMIN')
+        b = browser(username)
+        eq(b.get('/admin/persons').status_code, 200, 'before')
+        ex(c, sql, (pid if by_person else username,))
+        eq(b.get('/admin/persons').status_code, 302, 'after')
+
+
+@test('W7 names typed by users are shown as text, never as HTML (admin and guard pages)')
+def _(c):
+    evil = '<script>alert(1)</script>'
+    guard_name, _pid = account(c, 'GUARD')
+    b = browser(guard_name)
+    b.post('/guard/guest', data={'plate': new_plate(), 'visitor_name': evil, 'vehicle_type_id': CAR,
+                                 'person_type_id': DELIVERY, 'valid_until': '2099-01-01T00:00'})
+    account(c, 'OWNER', name=evil)
+    for page in (b.get('/guard').text, browser(account(c, 'ADMIN')[0]).get('/admin/persons').text):
+        check(evil not in page, 'raw HTML in the page')
+        check('&lt;script&gt;alert(1)' in page, 'escaped name not on the page')
+
+
+@test('W8 the debugger is off, and database errors are not shown')
+def _(c):
+    check(not web.app.debug, 'debug mode')
+    b = browser(account(c, 'GUARD')[0])
+    r = b.post('/guard/guest', follow_redirects=True,
+               data={'plate': new_plate(), 'visitor_name': 'x', 'vehicle_type_id': 99,
+                     'person_type_id': DELIVERY, 'valid_until': '2099-01-01T00:00'})
+    check('Không cấp được vé' in r.text, 'message')
+    for word in ('fk_', 'FOREIGN KEY', 'campusflow', 'CONSTRAINT'):
+        check(word not in r.text, f'{word} on the page')
+
+
+# ---------------------------------------------------------------- guard pages
+
+@test('G1 scan in at the main gate and out at the side gate; the plate is shown masked only')
+def _(c):
+    plate, card = owned_vehicle(c)
+    b = browser(account(c, 'GUARD')[0])
+    check('CHO VÀO' in scan(b, MAIN_IN, plate, card=card), 'entry')
+    page = b.get('/guard').text
+    check(web.crypto.mask_plate(plate) in page and plate not in page, 'masked plate only')
+    check('CHO RA' in scan(b, SIDE_OUT, plate, card=card), 'exit at the other gate')
+
+
+@test('G2 sending the same form twice (double click, reload) logs one event and shows the same answer')
+def _(c):
+    plate, card = owned_vehicle(c)
+    b, rid = browser(account(c, 'GUARD')[0]), secrets.token_hex(16)
+    first, second = (scan(b, MAIN_IN, plate, rid=rid, card=card) for _i in range(2))
+    check('CHO VÀO' in first, first)
+    eq(second, first, 'answer')
+    eq(q1(c, "SELECT COUNT(*) FROM gate_events WHERE request_id = %s", (rid,)), 1, 'events')
+    ids = {re.search(r'name="request_id" value="([0-9a-f]{32})"', b.get('/guard').text).group(1) for _i in range(2)}
+    eq(len(ids), 2, 'a new page has a new request id')
+
+
+@test('G3 refused scan: reason shown; override needs a reason, then is logged with the guard and an alert')
+def _(c):
+    plate, _card = owned_vehicle(c)
+    username, _pid = account(c, 'GUARD')
+    b = browser(username)
+    check('NO_CREDENTIAL' in scan(b, MAIN_IN, plate), 'no card')
+    check('phải ghi lý do' in scan(b, MAIN_IN, plate, action='override', reason='  '), 'reason required')
+    rid = secrets.token_hex(16)
+    check('CHO VÀO' in scan(b, MAIN_IN, plate, rid=rid, action='override', reason='forgot the card'), 'override')
+    row = q(c, "SELECT u.username, e.override_reason, a.alert_type FROM gate_events e "
+               "JOIN app_users u ON u.user_id = e.guard_user_id JOIN alerts a ON a.event_id = e.event_id "
+               "WHERE e.request_id = %s", (rid,))
+    eq(row, [(username, 'forgot the card', 'MANUAL_OVERRIDE')], 'log')
+    alert = q1(c, "SELECT a.alert_id FROM alerts a JOIN gate_events e ON e.event_id = a.event_id "
+                  "WHERE e.request_id = %s", (rid,))
+    b.post(f'/guard/alerts/{alert}/resolve')
+    eq(q1(c, "SELECT u.username FROM alerts a JOIN app_users u ON u.user_id = a.resolved_by "
+             "WHERE a.alert_id = %s", (alert,)), username, 'resolved by')
+
+
+@test('G4 guest: refused without a pass, then pass issued on the page, in and out by plate')
+def _(c):
+    plate, b = new_plate(), browser(account(c, 'GUARD')[0])
+    check('UNKNOWN_VEHICLE' in scan(b, MAIN_IN, plate), 'before the pass')
+    r = b.post('/guard/guest', follow_redirects=True,
+               data={'plate': plate, 'visitor_name': 'Shipper', 'phone': '0900000009', 'vehicle_type_id': MOTORCYCLE,
+                     'person_type_id': DELIVERY, 'valid_until': '2099-01-01T00:00'})
+    check('Đã cấp vé cho Shipper' in r.text, 'pass issued')
+    check('CHO VÀO' in scan(b, MAIN_IN, plate), 'entry')
+    check('CHO RA' in scan(b, MAIN_OUT, plate), 'exit')
+
+
+@test('G5 wrong input gives a message, never an error page, and logs no event')
+def _(c):
+    b = browser(account(c, 'GUARD')[0])
+    before = q1(c, "SELECT COUNT(*) FROM gate_events")
+    for fields in ({'plate': 'abc'}, {'lane': 999}, {'lane': 'x'}, {'card': 'zz'}, {'rid': 'not-an-id'}):
+        text = scan(b, **{'lane': MAIN_IN, 'plate': new_plate(), **fields})
+        check('Chưa gửi được' in text, f'{fields}: {text[:80]}')
+    c.rollback()
+    eq(q1(c, "SELECT COUNT(*) FROM gate_events"), before, 'events')
+
+
+def main():
+    global web
+    root = connect()
+    if q(root, "SELECT 1 FROM mysql.user WHERE User IN (%s)" % ','.join(['%s'] * len(ACCOUNTS)), tuple(ACCOUNTS)) \
+            and os.environ.get('CF_TEST_ACCOUNTS') != 'recreate':
+        raise SystemExit('cf_* accounts already exist on this server; this test would replace them. '
+                         'Set CF_TEST_ACCOUNTS=recreate to allow it.')
+    create_accounts(root, PW, config.account_host())
+    root.close()
+    try:
+        import web as web_module
+        web = web_module
+        web.app.logger.disabled = True         # expected errors are checked, not printed
+        suite.run([INVARIANT_CHECK])
+    finally:
+        root = connect()
+        drop_accounts(root, config.account_host())
+        root.close()
+
+
+if __name__ == '__main__':
+    main()

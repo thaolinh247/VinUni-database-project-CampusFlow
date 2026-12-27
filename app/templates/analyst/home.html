@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block content %}
+<h4 class="mb-3">Analyst overview</h4>
+
+<h6>Vehicles on campus now</h6>
+<table class="table table-sm bg-white border mb-4">
+  <thead class="table-light"><tr><th>Vehicle type</th><th>Person type</th><th>Count</th></tr></thead>
+  <tbody>
+  {% for r in on_campus %}
+    <tr><td>{{ r.vehicle_type }}</td><td>{{ r.person_type }}</td><td>{{ r.n }}</td></tr>
+  {% else %}<tr><td colspan="3" class="text-muted">None</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<h6>Entries, last 14 days</h6>
+<table class="table table-sm bg-white border">
+  <thead class="table-light"><tr><th>Day</th><th>Entries</th></tr></thead>
+  <tbody>
+  {% for r in per_day %}
+    <tr><td>{{ r.day }}</td><td>{{ r.n }}</td></tr>
+  {% else %}<tr><td colspan="2" class="text-muted">None</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}
