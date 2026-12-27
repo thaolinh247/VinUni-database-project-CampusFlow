@@ -1,0 +1,251 @@
+query                             median ms  rows read  rows out
+Q1 daily traffic, one month            38.0       4796        59
+Q2 monthly traffic, all data          211.0      65012        26
+Q3 peak hours, one month                7.2       2026        16
+Q4 dwell time, one month                7.8       2015         5
+Q5 cross-gate, one month                3.9       1072         2
+Q6 on campus now                        0.1         31         2
+Q7 rejected scans, one month            3.2        883         4
+Q8 open alerts                          0.5        394        29
+
+MySQL 26.7.0, 10000 gate_events
+Indexes: alerts.fk_alerts_event_session, alerts.fk_alerts_resolver, alerts.fk_alerts_session, alerts.PRIMARY, alerts.uq_alerts_once_per_session, gate_events.fk_events_card, gate_events.fk_events_code, gate_events.fk_events_guard, gate_events.fk_events_guest_pass, gate_events.fk_events_lane, gate_events.fk_events_session, gate_events.fk_events_vehicle, gate_events.ix_events_event_time, gate_events.PRIMARY, gate_events.uq_gate_events_accepted_once, gate_events.uq_gate_events_id_session, gate_events.uq_gate_events_request, parking_sessions.fk_sessions_entry_card, parking_sessions.fk_sessions_entry_code, parking_sessions.fk_sessions_entry_lane, parking_sessions.fk_sessions_exit_code, parking_sessions.fk_sessions_exit_lane, parking_sessions.fk_sessions_guest_pass, parking_sessions.fk_sessions_permit, parking_sessions.fk_sessions_policy, parking_sessions.ix_sessions_entry_time, parking_sessions.ix_sessions_exit_time, parking_sessions.ix_sessions_type_entry, parking_sessions.PRIMARY, parking_sessions.uq_sessions_entry_code, parking_sessions.uq_sessions_exit_code, parking_sessions.uq_sessions_guest_pass, parking_sessions.uq_sessions_id_vehicle, parking_sessions.uq_sessions_one_open
+
+===== Q1 daily traffic, one month =====
+
+        SELECT d, gate, COUNT(*) FROM (
+          SELECT DATE(entry_time) AS d, entry_gate AS gate FROM v_an_sessions WHERE entry_time >= '2026-11-01' AND entry_time < '2026-12-01'
+          UNION ALL
+          SELECT DATE(exit_time), exit_gate FROM v_an_sessions WHERE exit_time >= '2026-11-01' AND exit_time < '2026-12-01') t
+        GROUP BY d, gate
+
+-> Table scan on <temporary>  (actual time=38..38 rows=59 loops=1)
+    -> Aggregate using temporary table  (actual time=38..38 rows=59 loops=1)
+        -> Table scan on t  (cost=1813..1825 rows=738) (actual time=35.3..35.7 rows=738 loops=1)
+            -> Union all materialize  (cost=1813..1813 rows=738) (actual time=35.3..35.3 rows=738 loops=1)
+                -> Nested loop inner join  (cost=822 rows=369) (actual time=13.2..21.2 rows=369 loops=1)
+                    -> Nested loop inner join  (cost=739 rows=369) (actual time=13.2..20.7 rows=369 loops=1)
+                        -> Nested loop inner join  (cost=655 rows=369) (actual time=13.2..18.5 rows=369 loops=1)
+                            -> Nested loop left join  (cost=572 rows=369) (actual time=13.2..17.7 rows=369 loops=1)
+                                -> Nested loop left join  (cost=489 rows=369) (actual time=13.2..17 rows=369 loops=1)
+                                    -> Nested loop inner join  (cost=406 rows=369) (actual time=13.2..16.4 rows=369 loops=1)
+                                        -> Inner hash join (no condition)  (cost=240 rows=738) (actual time=13.1..14.1 rows=738 loops=1)
+                                            -> Covering index scan on gi using uq_gates_name  (cost=0.00124 rows=2) (actual time=0.019..0.026 rows=2 loops=1)
+                                            -> Hash
+                                                -> Index range scan on s using ix_sessions_entry_time over ('2026-11-01 00:00:00.000' <= entry_time < '2026-12-01 00:00:00.000'), with index condition: ((s.entry_time >= TIMESTAMP'2026-11-01 00:00:00') and (s.entry_time < TIMESTAMP'2026-12-01 00:00:00'))  (cost=166 rows=369) (actual time=6.51..12.8 rows=369 loops=1)
+                                        -> Filter: (li.gate_id = gi.gate_id)  (cost=0.125 rows=0.5) (actual time=0.00244..0.00258 rows=0.5 loops=738)
+                                            -> Single-row index lookup on li using PRIMARY (lane_id = s.entry_lane_id)  (cost=0.125 rows=1) (actual time=0.00162..0.0017 rows=1 loops=738)
+                                    -> Single-row index lookup on lo using PRIMARY (lane_id = s.exit_lane_id)  (cost=0.125 rows=1) (actual time=0.00128..0.00137 rows=1 loops=369)
+                                -> Single-row covering index lookup on go using PRIMARY (gate_id = lo.gate_id)  (cost=0.125 rows=1) (actual time=0.00119..0.00128 rows=1 loops=369)
+                            -> Single-row covering index lookup on pt using PRIMARY (person_type_id = s.applied_person_type_id)  (cost=0.125 rows=1) (actual time=0.00178..0.00188 rows=1 loops=369)
+                        -> Single-row index lookup on v using PRIMARY (vehicle_id = s.vehicle_id)  (cost=0.125 rows=1) (actual time=0.00533..0.00542 rows=1 loops=369)
+                    -> Single-row covering index lookup on vt using PRIMARY (vehicle_type_id = v.vehicle_type_id)  (cost=0.125 rows=1) (actual time=985e-6..0.0011 rows=1 loops=369)
+                -> Nested loop inner join  (cost=822 rows=369) (actual time=5.79..13 rows=369 loops=1)
+                    -> Nested loop inner join  (cost=739 rows=369) (actual time=5.78..12.4 rows=369 loops=1)
+                        -> Nested loop inner join  (cost=655 rows=369) (actual time=5.77..10.7 rows=369 loops=1)
+                            -> Nested loop left join  (cost=572 rows=369) (actual time=5.76..9.75 rows=369 loops=1)
+                                -> Nested loop left join  (cost=489 rows=369) (actual time=5.75..9.09 rows=369 loops=1)
+                                    -> Nested loop inner join  (cost=406 rows=369) (actual time=5.75..8.42 rows=369 loops=1)
+                                        -> Inner hash join (no condition)  (cost=240 rows=738) (actual time=5.72..6.02 rows=738 loops=1)
+                                            -> Covering index scan on gi using uq_gates_name  (cost=0.00124 rows=2) (actual time=0.018..0.0248 rows=2 loops=1)
+                                            -> Hash
+                                                -> Index range scan on s using ix_sessions_exit_time over ('2026-11-01 00:00:00.000' <= exit_time < '2026-12-01 00:00:00.000'), with index condition: ((s.exit_time >= TIMESTAMP'2026-11-01 00:00:00') and (s.exit_time < TIMESTAMP'2026-12-01 00:00:00'))  (cost=166 rows=369) (actual time=0.315..5.48 rows=369 loops=1)
+                                        -> Filter: (li.gate_id = gi.gate_id)  (cost=0.125 rows=0.5) (actual time=0.00269..0.00283 rows=0.5 loops=738)
+                                            -> Single-row index lookup on li using PRIMARY (lane_id = s.entry_lane_id)  (cost=0.125 rows=1) (actual time=0.00186..0.00195 rows=1 loops=738)
+                                    -> Single-row index lookup on lo using PRIMARY (lane_id = s.exit_lane_id)  (cost=0.125 rows=1) (actual time=0.00126..0.00134 rows=1 loops=369)
+                                -> Single-row index lookup on go using PRIMARY (gate_id = lo.gate_id)  (cost=0.125 rows=1) (actual time=0.00124..0.00133 rows=1 loops=369)
+                            -> Single-row covering index lookup on pt using PRIMARY (person_type_id = s.applied_person_type_id)  (cost=0.125 rows=1) (actual time=0.00203..0.00212 rows=1 loops=369)
+                        -> Single-row index lookup on v using PRIMARY (vehicle_id = s.vehicle_id)  (cost=0.125 rows=1) (actual time=0.00424..0.00432 rows=1 loops=369)
+                    -> Single-row covering index lookup on vt using PRIMARY (vehicle_type_id = v.vehicle_type_id)  (cost=0.125 rows=1) (actual time=937e-6..0.00104 rows=1 loops=369)
+
+
+===== Q2 monthly traffic, all data =====
+
+        SELECT m, gate, COUNT(*) FROM (
+          SELECT DATE_FORMAT(entry_time, '%Y-%m') AS m, entry_gate AS gate FROM v_an_sessions
+          UNION ALL
+          SELECT DATE_FORMAT(exit_time, '%Y-%m'), exit_gate FROM v_an_sessions
+          WHERE exit_time IS NOT NULL) t
+        GROUP BY m, gate
+
+-> Table scan on <temporary>  (actual time=210..210 rows=26 loops=1)
+    -> Aggregate using temporary table  (actual time=210..210 rows=26 loops=1)
+        -> Table scan on t  (cost=17161..17282 rows=9460) (actual time=195..197 rows=9496 loops=1)
+            -> Union all materialize  (cost=17161..17161 rows=9460) (actual time=195..195 rows=9496 loops=1)
+                -> Nested loop inner join  (cost=7491 rows=4730) (actual time=0.398..72.9 rows=4750 loops=1)
+                    -> Nested loop inner join  (cost=6426 rows=4730) (actual time=0.393..68.6 rows=4750 loops=1)
+                        -> Nested loop left join  (cost=5362 rows=4730) (actual time=0.385..54.4 rows=4750 loops=1)
+                            -> Nested loop left join  (cost=4298 rows=4730) (actual time=0.381..49.4 rows=4750 loops=1)
+                                -> Nested loop inner join  (cost=3234 rows=4730) (actual time=0.377..44 rows=4750 loops=1)
+                                    -> Nested loop inner join  (cost=1105 rows=9460) (actual time=0.367..29.9 rows=9500 loops=1)
+                                        -> Inner hash join (no condition)  (cost=1.7 rows=10) (actual time=0.037..0.0593 rows=10 loops=1)
+                                            -> Covering index scan on pt using uq_person_types_name  (cost=0.375 rows=5) (actual time=0.0058..0.0142 rows=5 loops=1)
+                                            -> Hash
+                                                -> Covering index scan on gi using uq_gates_name  (cost=0.45 rows=2) (actual time=0.0158..0.0192 rows=2 loops=1)
+                                        -> Index lookup on s using ix_sessions_type_entry (applied_person_type_id = pt.person_type_id)  (cost=25.2 rows=946) (actual time=0.271..2.88 rows=950 loops=10)
+                                    -> Filter: (li.gate_id = gi.gate_id)  (cost=0.125 rows=0.5) (actual time=0.00118..0.00126 rows=0.5 loops=9500)
+                                        -> Single-row index lookup on li using PRIMARY (lane_id = s.entry_lane_id)  (cost=0.125 rows=1) (actual time=850e-6..899e-6 rows=1 loops=9500)
+                                -> Single-row index lookup on lo using PRIMARY (lane_id = s.exit_lane_id)  (cost=0.125 rows=1) (actual time=816e-6..866e-6 rows=0.999 loops=4750)
+                            -> Single-row covering index lookup on go using PRIMARY (gate_id = lo.gate_id)  (cost=0.125 rows=1) (actual time=750e-6..800e-6 rows=0.999 loops=4750)
+                        -> Single-row index lookup on v using PRIMARY (vehicle_id = s.vehicle_id)  (cost=0.125 rows=1) (actual time=0.00269..0.00274 rows=1 loops=4750)
+                    -> Single-row covering index lookup on vt using PRIMARY (vehicle_type_id = v.vehicle_type_id)  (cost=0.125 rows=1) (actual time=583e-6..636e-6 rows=1 loops=4750)
+                -> Nested loop inner join  (cost=7491 rows=4730) (actual time=0.362..111 rows=4746 loops=1)
+                    -> Nested loop inner join  (cost=6426 rows=4730) (actual time=0.357..103 rows=4746 loops=1)
+                        -> Nested loop left join  (cost=5362 rows=4730) (actual time=0.35..83.4 rows=4746 loops=1)
+                            -> Nested loop left join  (cost=4298 rows=4730) (actual time=0.345..74.8 rows=4746 loops=1)
+                                -> Nested loop inner join  (cost=3234 rows=4730) (actual time=0.339..67 rows=4746 loops=1)
+                                    -> Nested loop inner join  (cost=1105 rows=9460) (actual time=0.332..43.6 rows=9492 loops=1)
+                                        -> Inner hash join (no condition)  (cost=1.7 rows=10) (actual time=0.0468..0.0714 rows=10 loops=1)
+                                            -> Covering index scan on pt using uq_person_types_name  (cost=0.375 rows=5) (actual time=0.0057..0.0154 rows=5 loops=1)
+                                            -> Hash
+                                                -> Covering index scan on gi using uq_gates_name  (cost=0.45 rows=2) (actual time=0.0123..0.014 rows=2 loops=1)
+                                        -> Filter: (s.exit_time is not null)  (cost=25.2 rows=946) (actual time=0.368..4.2 rows=949 loops=10)
+                                            -> Index lookup on s using ix_sessions_type_entry (applied_person_type_id = pt.person_type_id)  (cost=25.2 rows=946) (actual time=0.367..3.99 rows=950 loops=10)
+                                    -> Filter: (li.gate_id = gi.gate_id)  (cost=0.125 rows=0.5) (actual time=0.00189..0.00201 rows=0.5 loops=9492)
+                                        -> Single-row index lookup on li using PRIMARY (lane_id = s.entry_lane_id)  (cost=0.125 rows=1) (actual time=0.00137..0.00143 rows=1 loops=9492)
+                                -> Single-row index lookup on lo using PRIMARY (lane_id = s.exit_lane_id)  (cost=0.125 rows=1) (actual time=0.00113..0.00121 rows=1 loops=4746)
+                            -> Single-row index lookup on go using PRIMARY (gate_id = lo.gate_id)  (cost=0.125 rows=1) (actual time=0.00105..0.00113 rows=1 loops=4746)
+                        -> Single-row index lookup on v using PRIMARY (vehicle_id = s.vehicle_id)  (cost=0.125 rows=1) (actual time=0.00373..0.00381 rows=1 loops=4746)
+                    -> Single-row covering index lookup on vt using PRIMARY (vehicle_type_id = v.vehicle_type_id)  (cost=0.125 rows=1) (actual time=831e-6..911e-6 rows=1 loops=4746)
+
+
+===== Q3 peak hours, one month =====
+
+        SELECT HOUR(entry_time) AS h, COUNT(*) AS n FROM v_an_sessions
+        WHERE entry_time >= '2026-11-01' AND entry_time < '2026-12-01' GROUP BY h ORDER BY n DESC
+
+-> Sort: n DESC  (actual time=7.24..7.24 rows=16 loops=1)
+    -> Table scan on <temporary>  (actual time=7.21..7.21 rows=16 loops=1)
+        -> Aggregate using temporary table  (actual time=7.2..7.2 rows=16 loops=1)
+            -> Nested loop inner join  (cost=822 rows=369) (actual time=2.7..6.86 rows=369 loops=1)
+                -> Nested loop inner join  (cost=739 rows=369) (actual time=2.69..6.52 rows=369 loops=1)
+                    -> Nested loop inner join  (cost=655 rows=369) (actual time=2.69..5.33 rows=369 loops=1)
+                        -> Nested loop left join  (cost=572 rows=369) (actual time=2.68..4.78 rows=369 loops=1)
+                            -> Nested loop left join  (cost=489 rows=369) (actual time=2.68..4.37 rows=369 loops=1)
+                                -> Nested loop inner join  (cost=406 rows=369) (actual time=2.68..3.92 rows=369 loops=1)
+                                    -> Inner hash join (no condition)  (cost=240 rows=738) (actual time=2.66..2.78 rows=738 loops=1)
+                                        -> Covering index scan on gi using uq_gates_name  (cost=0.00124 rows=2) (actual time=0.0112..0.0145 rows=2 loops=1)
+                                        -> Hash
+                                            -> Index range scan on s using ix_sessions_entry_time over ('2026-11-01 00:00:00.000' <= entry_time < '2026-12-01 00:00:00.000'), with index condition: ((s.entry_time >= TIMESTAMP'2026-11-01 00:00:00') and (s.entry_time < TIMESTAMP'2026-12-01 00:00:00'))  (cost=166 rows=369) (actual time=0.64..2.45 rows=369 loops=1)
+                                    -> Filter: (li.gate_id = gi.gate_id)  (cost=0.125 rows=0.5) (actual time=0.00121..0.00129 rows=0.5 loops=738)
+                                        -> Single-row index lookup on li using PRIMARY (lane_id = s.entry_lane_id)  (cost=0.125 rows=1) (actual time=889e-6..941e-6 rows=1 loops=738)
+                                -> Single-row index lookup on lo using PRIMARY (lane_id = s.exit_lane_id)  (cost=0.125 rows=1) (actual time=850e-6..896e-6 rows=1 loops=369)
+                            -> Single-row covering index lookup on go using PRIMARY (gate_id = lo.gate_id)  (cost=0.125 rows=1) (actual time=781e-6..830e-6 rows=1 loops=369)
+                        -> Single-row covering index lookup on pt using PRIMARY (person_type_id = s.applied_person_type_id)  (cost=0.125 rows=1) (actual time=0.0012..0.00125 rows=1 loops=369)
+                    -> Single-row index lookup on v using PRIMARY (vehicle_id = s.vehicle_id)  (cost=0.125 rows=1) (actual time=0.00291..0.00295 rows=1 loops=369)
+                -> Single-row covering index lookup on vt using PRIMARY (vehicle_type_id = v.vehicle_type_id)  (cost=0.125 rows=1) (actual time=621e-6..675e-6 rows=1 loops=369)
+
+
+===== Q4 dwell time, one month =====
+
+        SELECT person_type, AVG(dwell_minutes), SUM(overstayed) FROM v_an_sessions
+        WHERE entry_time >= '2026-11-01' AND entry_time < '2026-12-01' AND exit_time IS NOT NULL GROUP BY person_type
+
+-> Table scan on <temporary>  (actual time=7.75..7.75 rows=5 loops=1)
+    -> Aggregate using temporary table  (actual time=7.74..7.74 rows=5 loops=1)
+        -> Nested loop inner join  (cost=822 rows=369) (actual time=1.54..6.53 rows=369 loops=1)
+            -> Nested loop inner join  (cost=739 rows=369) (actual time=1.53..6.11 rows=369 loops=1)
+                -> Nested loop inner join  (cost=655 rows=369) (actual time=1.53..4.68 rows=369 loops=1)
+                    -> Nested loop left join  (cost=572 rows=369) (actual time=1.52..3.92 rows=369 loops=1)
+                        -> Nested loop left join  (cost=489 rows=369) (actual time=1.52..3.47 rows=369 loops=1)
+                            -> Nested loop inner join  (cost=406 rows=369) (actual time=1.52..2.96 rows=369 loops=1)
+                                -> Inner hash join (no condition)  (cost=240 rows=738) (actual time=1.5..1.68 rows=738 loops=1)
+                                    -> Covering index scan on gi using uq_gates_name  (cost=0.00125 rows=2) (actual time=0.0084..0.0121 rows=2 loops=1)
+                                    -> Hash
+                                        -> Filter: (s.exit_time is not null)  (cost=166 rows=369) (actual time=0.267..1.39 rows=369 loops=1)
+                                            -> Index range scan on s using ix_sessions_entry_time over ('2026-11-01 00:00:00.000' <= entry_time < '2026-12-01 00:00:00.000'), with index condition: ((s.entry_time >= TIMESTAMP'2026-11-01 00:00:00') and (s.entry_time < TIMESTAMP'2026-12-01 00:00:00'))  (cost=166 rows=369) (actual time=0.265..1.34 rows=369 loops=1)
+                                -> Filter: (li.gate_id = gi.gate_id)  (cost=0.125 rows=0.5) (actual time=0.00136..0.00145 rows=0.5 loops=738)
+                                    -> Single-row index lookup on li using PRIMARY (lane_id = s.entry_lane_id)  (cost=0.125 rows=1) (actual time=972e-6..0.00103 rows=1 loops=738)
+                            -> Single-row index lookup on lo using PRIMARY (lane_id = s.exit_lane_id)  (cost=0.125 rows=1) (actual time=999e-6..0.00106 rows=1 loops=369)
+                        -> Single-row covering index lookup on go using PRIMARY (gate_id = lo.gate_id)  (cost=0.125 rows=1) (actual time=873e-6..931e-6 rows=1 loops=369)
+                    -> Single-row index lookup on pt using PRIMARY (person_type_id = s.applied_person_type_id)  (cost=0.125 rows=1) (actual time=0.00169..0.00175 rows=1 loops=369)
+                -> Single-row index lookup on v using PRIMARY (vehicle_id = s.vehicle_id)  (cost=0.125 rows=1) (actual time=0.00354..0.00361 rows=1 loops=369)
+            -> Single-row covering index lookup on vt using PRIMARY (vehicle_type_id = v.vehicle_type_id)  (cost=0.125 rows=1) (actual time=770e-6..835e-6 rows=1 loops=369)
+
+
+===== Q5 cross-gate, one month =====
+
+        SELECT entry_gate, exit_gate, COUNT(*) FROM v_an_sessions
+        WHERE entry_time >= '2026-11-01' AND entry_time < '2026-12-01' AND cross_gate = 1 GROUP BY entry_gate, exit_gate
+
+-> Table scan on <temporary>  (actual time=4.84..4.84 rows=2 loops=1)
+    -> Aggregate using temporary table  (actual time=4.84..4.84 rows=2 loops=1)
+        -> Nested loop inner join  (cost=822 rows=369) (actual time=1.3..4.55 rows=95 loops=1)
+            -> Nested loop inner join  (cost=739 rows=369) (actual time=1.3..4.45 rows=95 loops=1)
+                -> Nested loop inner join  (cost=655 rows=369) (actual time=1.29..4.06 rows=95 loops=1)
+                    -> Nested loop left join  (cost=572 rows=369) (actual time=1.29..3.87 rows=95 loops=1)
+                        -> Filter: (((s.exit_lane_id is not null) and (lo.gate_id <> li.gate_id)) = 1)  (cost=489 rows=369) (actual time=1.28..3.79 rows=95 loops=1)
+                            -> Nested loop left join  (cost=489 rows=369) (actual time=1.26..3.64 rows=369 loops=1)
+                                -> Nested loop inner join  (cost=406 rows=369) (actual time=1.25..3.07 rows=369 loops=1)
+                                    -> Inner hash join (no condition)  (cost=240 rows=738) (actual time=1.24..1.45 rows=738 loops=1)
+                                        -> Covering index scan on gi using uq_gates_name  (cost=0.00124 rows=2) (actual time=0.0087..0.0124 rows=2 loops=1)
+                                        -> Hash
+                                            -> Index range scan on s using ix_sessions_entry_time over ('2026-11-01 00:00:00.000' <= entry_time < '2026-12-01 00:00:00.000'), with index condition: ((s.entry_time >= TIMESTAMP'2026-11-01 00:00:00') and (s.entry_time < TIMESTAMP'2026-12-01 00:00:00'))  (cost=166 rows=369) (actual time=0.219..1.15 rows=369 loops=1)
+                                    -> Filter: (li.gate_id = gi.gate_id)  (cost=0.125 rows=0.5) (actual time=0.00178..0.00189 rows=0.5 loops=738)
+                                        -> Single-row index lookup on li using PRIMARY (lane_id = s.entry_lane_id)  (cost=0.125 rows=1) (actual time=0.00112..0.00119 rows=1 loops=738)
+                                -> Single-row index lookup on lo using PRIMARY (lane_id = s.exit_lane_id)  (cost=0.125 rows=1) (actual time=0.00105..0.00113 rows=1 loops=369)
+                        -> Single-row index lookup on go using PRIMARY (gate_id = lo.gate_id)  (cost=0.125 rows=1) (actual time=398e-6..474e-6 rows=1 loops=95)
+                    -> Single-row covering index lookup on pt using PRIMARY (person_type_id = s.applied_person_type_id)  (cost=0.125 rows=1) (actual time=0.0015..0.00157 rows=1 loops=95)
+                -> Single-row index lookup on v using PRIMARY (vehicle_id = s.vehicle_id)  (cost=0.125 rows=1) (actual time=0.0037..0.00377 rows=1 loops=95)
+            -> Single-row covering index lookup on vt using PRIMARY (vehicle_type_id = v.vehicle_type_id)  (cost=0.125 rows=1) (actual time=646e-6..725e-6 rows=1 loops=95)
+
+
+===== Q6 on campus now =====
+
+        SELECT vehicle_type, person_type, COUNT(*) FROM v_an_sessions
+        WHERE exit_time IS NULL GROUP BY vehicle_type, person_type
+
+-> Table scan on <temporary>  (actual time=0.109..0.109 rows=2 loops=1)
+    -> Aggregate using temporary table  (actual time=0.107..0.107 rows=2 loops=1)
+        -> Nested loop inner join  (cost=8.75 rows=4) (actual time=0.0577..0.0875 rows=4 loops=1)
+            -> Nested loop inner join  (cost=7.85 rows=4) (actual time=0.0553..0.0812 rows=4 loops=1)
+                -> Nested loop inner join  (cost=6.95 rows=4) (actual time=0.0506..0.0688 rows=4 loops=1)
+                    -> Nested loop left join  (cost=6.05 rows=4) (actual time=0.0476..0.062 rows=4 loops=1)
+                        -> Nested loop left join  (cost=5.15 rows=4) (actual time=0.0468..0.0601 rows=4 loops=1)
+                            -> Nested loop inner join  (cost=4.25 rows=4) (actual time=0.0455..0.0576 rows=4 loops=1)
+                                -> Inner hash join (no condition)  (cost=2.45 rows=8) (actual time=0.0369..0.0405 rows=8 loops=1)
+                                    -> Covering index scan on gi using uq_gates_name  (cost=0.113 rows=2) (actual time=0.0046..0.0062 rows=2 loops=1)
+                                    -> Hash
+                                        -> Index lookup on s using ix_sessions_exit_time (exit_time = NULL), with index condition: (s.exit_time is null)  (cost=1.4 rows=4) (actual time=0.0228..0.0248 rows=4 loops=1)
+                                -> Filter: (li.gate_id = gi.gate_id)  (cost=0.131 rows=0.5) (actual time=0.00172..0.00179 rows=0.5 loops=8)
+                                    -> Single-row index lookup on li using PRIMARY (lane_id = s.entry_lane_id)  (cost=0.131 rows=1) (actual time=0.00135..0.0014 rows=1 loops=8)
+                            -> Single-row index lookup on lo using PRIMARY (lane_id = s.exit_lane_id)  (cost=0.15 rows=1) (actual time=400e-6..400e-6 rows=0 loops=4)
+                        -> Single-row covering index lookup on go using PRIMARY (gate_id = lo.gate_id)  (cost=0.15 rows=1) (actual time=225e-6..225e-6 rows=0 loops=4)
+                    -> Single-row index lookup on pt using PRIMARY (person_type_id = s.applied_person_type_id)  (cost=0.15 rows=1) (actual time=0.00147..0.0015 rows=1 loops=4)
+                -> Single-row index lookup on v using PRIMARY (vehicle_id = s.vehicle_id)  (cost=0.15 rows=1) (actual time=0.0027..0.00275 rows=1 loops=4)
+            -> Single-row index lookup on vt using PRIMARY (vehicle_type_id = v.vehicle_type_id)  (cost=0.15 rows=1) (actual time=0.0013..0.00135 rows=1 loops=4)
+
+
+===== Q7 rejected scans, one month =====
+
+        SELECT reject_reason, COUNT(*) FROM v_an_events
+        WHERE result = 'REJECTED' AND event_time >= '2026-11-01' AND event_time < '2026-12-01' GROUP BY reject_reason
+
+-> Table scan on <temporary>  (actual time=3.7..3.71 rows=4 loops=1)
+    -> Aggregate using temporary table  (actual time=3.7..3.7 rows=4 loops=1)
+        -> Nested loop inner join  (cost=606 rows=390) (actual time=3.3..3.59 rows=43 loops=1)
+            -> Inner hash join (no condition)  (cost=430 rows=781) (actual time=3.28..3.32 rows=86 loops=1)
+                -> Covering index scan on g using uq_gates_name  (cost=0.00132 rows=2) (actual time=0.0093..0.0127 rows=2 loops=1)
+                -> Hash
+                    -> Filter: (e.result = 'REJECTED')  (cost=352 rows=390) (actual time=0.175..3.25 rows=43 loops=1)
+                        -> Index range scan on e using ix_events_event_time over ('2026-11-01 00:00:00.000' <= event_time < '2026-12-01 00:00:00.000'), with index condition: ((e.event_time >= TIMESTAMP'2026-11-01 00:00:00') and (e.event_time < TIMESTAMP'2026-12-01 00:00:00'))  (cost=352 rows=781) (actual time=0.165..3.13 rows=781 loops=1)
+            -> Filter: (l.gate_id = g.gate_id)  (cost=0.125 rows=0.5) (actual time=0.00259..0.00271 rows=0.5 loops=86)
+                -> Single-row index lookup on l using PRIMARY (lane_id = e.lane_id)  (cost=0.125 rows=1) (actual time=0.00205..0.00213 rows=1 loops=86)
+
+
+===== Q8 open alerts =====
+
+        SELECT * FROM v_guard_open_alerts ORDER BY alert_id DESC LIMIT 50
+
+-> Limit: 50 row(s)  (cost=37.9 rows=5) (actual time=0.0464..0.419 rows=29 loops=1)
+    -> Nested loop left join  (cost=37.9 rows=5) (actual time=0.046..0.416 rows=29 loops=1)
+        -> Nested loop left join  (cost=29.6 rows=5) (actual time=0.0448..0.373 rows=29 loops=1)
+            -> Nested loop left join  (cost=21.3 rows=5) (actual time=0.0431..0.32 rows=29 loops=1)
+                -> Nested loop left join  (cost=13 rows=5) (actual time=0.0387..0.266 rows=29 loops=1)
+                    -> Filter: (a.resolved_at is null)  (cost=4.7 rows=5) (actual time=0.0311..0.201 rows=29 loops=1)
+                        -> Index scan on a using PRIMARY (reverse)  (cost=4.7 rows=50) (actual time=0.0286..0.184 rows=312 loops=1)
+                    -> Single-row index lookup on s using PRIMARY (session_id = a.session_id)  (cost=0.253 rows=1) (actual time=0.002..0.00203 rows=0.759 loops=29)
+                -> Single-row index lookup on vs using PRIMARY (vehicle_id = s.vehicle_id)  (cost=0.253 rows=1) (actual time=0.00168..0.00171 rows=0.759 loops=29)
+            -> Single-row index lookup on e using PRIMARY (event_id = a.event_id)  (cost=0.253 rows=1) (actual time=0.00165..0.00166 rows=0.621 loops=29)
+        -> Single-row index lookup on ve using PRIMARY (vehicle_id = e.vehicle_id)  (cost=0.253 rows=1) (actual time=0.00127..0.00129 rows=0.621 loops=29)
+
