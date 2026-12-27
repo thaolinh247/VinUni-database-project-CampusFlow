@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import bcrypt
+import segno
 from dotenv import load_dotenv
 from flask import Flask, abort, render_template, request, session, redirect, url_for, flash
 from mysql.connector import Error as MySQLError
@@ -319,6 +320,13 @@ def admin_vehicles():
     plate_q = request.args.get("plate", "").strip()
     type_q = request.args.get("vehicle_type_id", "")
     status_q = request.args.get("status", "")
+    # Sort columns come from a whitelist, never from the request. Default: newest first.
+    sort_cols = {"id": "v.vehicle_id", "plate": "v.plate_masked", "type": "vt.name",
+                 "owner": "p.full_name", "status": "v.status"}
+    sort_q = request.args.get("sort")
+    dir_q = "desc" if request.args.get("dir") == "desc" else "asc"
+    if sort_q not in sort_cols:
+        sort_q, dir_q = "id", "desc"
     with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
         cur = conn.cursor(dictionary=True)
         cur.execute("SELECT person_id, full_name FROM persons "
@@ -345,12 +353,13 @@ def admin_vehicles():
         if status_q in ("ACTIVE", "RETIRED"):
             sql += " AND v.status = %s"
             args.append(status_q)
-        sql += " ORDER BY v.vehicle_id DESC LIMIT 200"
+        sql += f" ORDER BY {sort_cols[sort_q]} {dir_q.upper()}, v.vehicle_id DESC LIMIT 200"
         cur.execute(sql, args)
         vehicles = cur.fetchall()
         cur.close()
     return render_template("admin/vehicles.html", vehicles=vehicles, people=people,
-                           vtypes=vtypes, plate_q=plate_q, type_q=type_q, status_q=status_q)
+                           vtypes=vtypes, plate_q=plate_q, type_q=type_q, status_q=status_q,
+                           sort_q=sort_q, dir_q=dir_q)
 
 
 @app.route("/admin/vehicles/<int:vid>/owner", methods=["GET", "POST"])
@@ -643,9 +652,11 @@ def owner_codes():
                 raise FormError("Choose a code type")
             token, token_hmac = crypto.new_access_code(KEYS)
             with db.request_connection(POOLS["cf_owner"], session["user_id"]) as conn:
-                db.call_proc(conn, "sp_create_access_code",
-                             (session["user_id"], vid, ctype, token_hmac, None, None))
-            flash(f"{ctype} code created. Show it to the driver now: {token.reveal()}")
+                out, _ = db.call_proc(conn, "sp_create_access_code",
+                                      (session["user_id"], vid, ctype, token_hmac, None, None))
+            # Kept in the login cookie until the next page shows it, once; never stored in the database.
+            session["new_code"] = {"token": token.reveal(), "type": ctype, "vehicle_id": vid,
+                                   "expires": str(out[5])[:16]}
         except (FormError, MySQLError) as e:
             flash(f"Could not create code: {error_text(e)}")
         return redirect(url_for("owner_codes"))
@@ -654,8 +665,14 @@ def owner_codes():
         _, vehicles = db.call_proc(conn, "sp_owner_vehicles", (session["user_id"],))
     with db.request_connection(POOLS["cf_owner"], session["user_id"]) as conn:
         _, codes = db.call_proc(conn, "sp_owner_codes", (session["user_id"],))
-    return render_template("owner/codes.html",
-                           vehicles=[dict(zip(OWNER_COLS, r)) for r in vehicles],
+    vehicles = [dict(zip(OWNER_COLS, r)) for r in vehicles]
+    new_code = session.pop("new_code", None)
+    if new_code:
+        # The QR holds the token itself, so a scanner types it into the guard's "QR code" field.
+        new_code["qr"] = segno.make(new_code["token"], error="m", micro=False).svg_data_uri(scale=6, light="white")
+        new_code["plate"] = next((v["plate_masked"] for v in vehicles
+                                  if v["vehicle_id"] == new_code["vehicle_id"]), "")
+    return render_template("owner/codes.html", new_code=new_code, vehicles=vehicles,
                            codes=[dict(zip(CODE_COLS, r)) for r in codes])
 
 @app.route("/owner/codes/<int:cid>/cancel", methods=["POST"])

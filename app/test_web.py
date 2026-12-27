@@ -1,4 +1,4 @@
-"""Web tests: the guard pages and the security rules every page must follow (app/web.py).
+"""Web tests: the guard pages, the owner's QR codes, admin lists and the security rules every page must follow (app/web.py).
 
 Runs the real Flask app through its test client, with the real cf_* accounts, created for the
 run with random passwords and dropped at the end (like sql/test_permissions.py; needs
@@ -141,6 +141,63 @@ def _(c):
             check(message in r.text, f'{path} {bad}')
     c.rollback()
     eq(q(c, "SELECT full_name, email FROM persons WHERE person_id = %s", (pid,)), [('An Edited', email)], 'row')
+
+
+@test('A2 vehicle list: sorts both ways by each column, keeps the filter, ignores an unknown sort column')
+def _(c):
+    adm = admin(c)
+    # a type of its own: the list stops at 200 rows, and earlier suites leave more vehicles than that
+    vtype = ex(c, "INSERT INTO vehicle_types (name) VALUES (%s)", (uid('A2'),))
+    vids = {}
+    for owner in ('ZZ Test', 'AA Test', 'MM Test'):
+        pid = ex(c, "INSERT INTO persons (person_type_id, full_name, email) VALUES (%s,%s,%s)",
+                 (FACULTY_STAFF, owner, uid('a2') + '@test.invalid'))
+        vids[owner[:2]] = call(c, 'sp_register_vehicle', adm, pid, vtype,
+                               *web.crypto.plate_columns(web.KEYS, new_plate()), None)[6]
+    c.commit()
+    b = browser(account(c, 'ADMIN')[0])
+
+    def order(**args):
+        r = b.get('/admin/vehicles', query_string={'vehicle_type_id': vtype, **args})
+        eq(r.status_code, 200, str(args))
+        ids = [int(x) for x in re.findall(r'<tr>\s*<td>(\d+)</td>', r.text)]
+        return ''.join(k[0] for i in ids for k, v in vids.items() if v == i)
+
+    eq(order(sort='owner'), 'AMZ', 'owner up')
+    eq(order(sort='owner', dir='desc'), 'ZMA', 'owner down')
+    eq(order(sort='id'), 'ZAM', 'id up')
+    for args in ({}, {'sort': 'p.email; DROP TABLE x', 'dir': 'asc'}):
+        eq(order(**args), 'MAZ', f'default order {args}')
+    for col in ('plate', 'type', 'status'):
+        eq(sorted(order(sort=col)), ['A', 'M', 'Z'], col)
+    eq(order(sort='owner', vehicle_type_id=MOTORCYCLE), '', 'filter kept')
+
+
+@test('O1 owner gets a code as a QR image, shown once; the token in it opens the gate; a cancelled code does not')
+def _(c):
+    adm, plate = admin(c), new_plate()
+    username, pid = account(c, 'OWNER')
+    vid = call(c, 'sp_register_vehicle', adm, pid, CAR, *web.crypto.plate_columns(web.KEYS, plate), None)[6]
+    call(c, 'sp_issue_permit', adm, vid, None, None, None)
+    owner, guard = browser(username), browser(account(c, 'GUARD')[0])
+
+    def create(kind):
+        r = owner.post('/owner/codes', data={'vehicle_id': vid, 'code_type': kind}, follow_redirects=True)
+        token = re.search(r'<code[^>]*>([^<]+)</code>', r.text)
+        check(token and 'src="data:image/svg+xml' in r.text and f'{kind} code for' in r.text, f'{kind} page')
+        again = owner.get('/owner/codes').text
+        check(token.group(1) not in again and 'data:image' not in again, 'shown only once')
+        return token.group(1)
+
+    r = owner.post('/owner/codes', data={'vehicle_id': vid, 'code_type': 'EXIT'}, follow_redirects=True)
+    check('Could not create code' in r.text and 'data:image' not in r.text, 'EXIT code while off campus')
+    check('ENTER ALLOWED' in scan(guard, MAIN_IN, plate, code=create('ENTRY')), 'entry')
+    check('EXIT ALLOWED' in scan(guard, SIDE_OUT, plate, code=create('EXIT')), 'exit')
+    token = create('ENTRY')
+    c.rollback()
+    code_id = q1(c, "SELECT MAX(code_id) FROM access_codes WHERE vehicle_id = %s", (vid,))
+    check('Code cancelled' in owner.post(f'/owner/codes/{code_id}/cancel', follow_redirects=True).text, 'cancel')
+    check('CODE_REVOKED' in scan(guard, MAIN_IN, plate, code=token), 'cancelled code')
 
 
 @test('W4 login: unknown user, wrong or overlong password and SQL text all give the same answer')

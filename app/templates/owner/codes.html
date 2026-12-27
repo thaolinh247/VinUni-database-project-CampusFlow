@@ -2,6 +2,16 @@
 {% block content %}
 <h4 class="mb-3">Access codes</h4>
 
+{% if new_code %}
+<div class="bg-white p-3 mb-4 border border-success rounded text-center">
+  <h5 class="mb-1">{{ new_code.type }} code for {{ new_code.plate }}</h5>
+  <p class="text-muted mb-2">Valid until {{ new_code.expires }}, for one {{ 'entry' if new_code.type == 'ENTRY' else 'exit' }}.</p>
+  <img src="{{ new_code.qr }}" alt="QR code of the access code" style="width: 240px; max-width: 100%">
+  <p class="mt-2 mb-1"><code class="fs-5 user-select-all">{{ new_code.token }}</code></p>
+  <p class="small text-muted mb-0">Send this QR code to the driver now. It is shown only once.</p>
+</div>
+{% endif %}
+
 <form method="post" class="row g-2 mb-4 bg-white p-3 border rounded">
   <div class="col-md-4">
     <select class="form-select" name="vehicle_id" required>
