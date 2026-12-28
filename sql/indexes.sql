@@ -11,6 +11,9 @@ CREATE INDEX ix_sessions_exit_time ON parking_sessions (exit_time);
 -- Q7: gate events in a date range
 CREATE INDEX ix_events_event_time ON gate_events (event_time);
 
+-- v_an_events resolves historical lane direction from the first later direction audit.
+CREATE INDEX ix_audit_record_action_time ON audit_logs (table_name, record_id, action, changed_at, audit_id);
+
 -- Takes over from the implicit FK index on applied_person_type_id (MySQL drops that one).
 -- With the implicit index in place the optimizer drove Q1, Q3-Q5 from person_types
 -- and never used ix_sessions_entry_time.

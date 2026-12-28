@@ -130,7 +130,16 @@ LEFT JOIN gates go      ON go.gate_id = lo.gate_id;
 
 -- One row per gate request, accepted or rejected.
 CREATE VIEW v_an_events AS
-SELECT e.event_id, e.event_time, g.gate_name, l.lane_name, l.direction AS lane_direction,
+SELECT e.event_id, e.event_time, g.gate_name, l.lane_name,
+       COALESCE(
+         (SELECT JSON_UNQUOTE(JSON_EXTRACT(a.old_value, '$.direction'))
+          FROM audit_logs a
+          WHERE a.table_name = 'gate_lanes' AND a.record_id = e.lane_id AND a.action = 'UPDATE'
+            AND JSON_UNQUOTE(JSON_EXTRACT(a.old_value, '$.direction')) <>
+                JSON_UNQUOTE(JSON_EXTRACT(a.new_value, '$.direction'))
+            AND a.changed_at >= e.event_time
+          ORDER BY a.changed_at, a.audit_id LIMIT 1),
+         l.direction) AS lane_direction,
        e.direction, e.result, e.reject_reason, (e.guard_user_id IS NOT NULL) AS is_override
 FROM gate_events e
 JOIN gate_lanes l ON l.lane_id = e.lane_id

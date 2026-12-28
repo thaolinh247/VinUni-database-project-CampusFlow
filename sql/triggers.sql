@@ -235,14 +235,15 @@ BEGIN
   END IF;
 END//
 
--- gate_lanes: gate and direction are history (cross-gate exits, WRONG_DIRECTION).
+-- gate_lanes: gate is immutable because sessions/events reference the lane. Direction can
+-- change; audit_logs preserves each change for historical event reports.
 CREATE TRIGGER trg_gate_lanes_rules_upd
 BEFORE UPDATE ON gate_lanes
 FOR EACH ROW
 BEGIN
-  IF NEW.lane_id <> OLD.lane_id OR NEW.gate_id <> OLD.gate_id OR NEW.direction <> OLD.direction THEN
+  IF NEW.lane_id <> OLD.lane_id OR NEW.gate_id <> OLD.gate_id THEN
     SIGNAL SQLSTATE '45000'
-      SET MESSAGE_TEXT = 'gate_lanes: gate and direction cannot change; deactivate the lane and add a new one';
+      SET MESSAGE_TEXT = 'gate_lanes: gate cannot change; lane_id and gate_id are immutable';
   END IF;
 END//
 

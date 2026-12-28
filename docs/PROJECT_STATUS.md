@@ -57,7 +57,9 @@ with the admin's id; vehicles and permits are audited by their procedures. Passw
 hashes, phone ciphertext and card UIDs never enter the audit JSON.
 
 **Rules the DDL could not express, now enforced by triggers.** Persons are never
-VISITOR / DELIVERY; a card keeps its holder; a lane keeps its gate and direction; person
+VISITOR / DELIVERY; a card keeps its holder; a lane keeps its gate while its direction can
+be changed with an audit record; historical event reports resolve direction from that
+append-only audit history; person
 type names never change; a ban can only be shortened, and is removed only through
 `sp_lift_blacklist` (deleted if it has not started, ended at "now" if it has).
 

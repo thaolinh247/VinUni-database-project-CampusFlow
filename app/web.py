@@ -437,6 +437,474 @@ def admin_permit_status(pid):
     return redirect(url_for("admin_permits"))
 
 
+# ---------------------------------------------------------------- Admin: gates and lanes
+
+def gate_lane_rows(conn):
+    cur = conn.cursor(dictionary=True)
+    cur.execute(
+        "SELECT g.gate_id, g.gate_name, g.status AS gate_status, "
+        "l.lane_id, l.lane_name, l.direction, l.status AS lane_status "
+        "FROM gates g LEFT JOIN gate_lanes l ON l.gate_id = g.gate_id "
+        "ORDER BY g.gate_name, g.gate_id, l.direction, l.lane_name, l.lane_id"
+    )
+    rows = cur.fetchall()
+    cur.close()
+    return rows
+
+
+def lane_deactivation_state(conn, gate_id, lane_id, lock=False):
+    cur = conn.cursor(dictionary=True)
+    suffix = " FOR UPDATE" if lock else ""
+    cur.execute(
+        "SELECT lane_id, gate_id, lane_name, direction, status FROM gate_lanes "
+        "WHERE lane_id = %s AND gate_id = %s" + suffix, (lane_id, gate_id),
+    )
+    lane = cur.fetchone()
+    if lane is None:
+        cur.close()
+        abort(404)
+    cur.execute("SELECT COUNT(DISTINCT vehicle_id) AS inside_count FROM parking_sessions WHERE open_flag = 1")
+    inside_count = cur.fetchone()["inside_count"]
+    cur.execute(
+        "SELECT EXISTS (SELECT 1 FROM gate_lanes "
+        "WHERE direction = 'OUT' AND status = 'ACTIVE' AND gate_id <> %s) AS has_other_out",
+        (gate_id,),
+    )
+    has_other_out = bool(cur.fetchone()["has_other_out"])
+    cur.close()
+    return lane, inside_count, has_other_out
+
+
+@app.route("/admin/gates", methods=["GET", "POST"])
+@login_required("ADMIN")
+def admin_gates():
+    if request.method == "POST":
+        try:
+            gate_name = read_text("gate_name", 50, "Gate name is required")
+            with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
+                cur = conn.cursor()
+                cur.execute("INSERT INTO gates (gate_name) VALUES (%s)", (gate_name,))
+                gate_id = cur.lastrowid
+                # One transaction covers the gate and both required default lanes.
+                cur.execute(
+                    "INSERT INTO gate_lanes (gate_id, lane_name, direction) VALUES "
+                    "(%s, 'IN', 'IN'), (%s, 'OUT', 'OUT')", (gate_id, gate_id),
+                )
+                conn.commit()
+                cur.close()
+            flash(f"Gate {gate_id} created with IN and OUT lanes")
+        except (FormError, MySQLError) as e:
+            flash(f"Could not create gate: {error_text(e)}")
+        return redirect(url_for("admin_gates"))
+
+    with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
+        gates = gate_lane_rows(conn)
+        cur = conn.cursor(dictionary=True)
+        cur.execute("SELECT COUNT(DISTINCT vehicle_id) AS inside_count FROM parking_sessions WHERE open_flag = 1")
+        inside_count = cur.fetchone()["inside_count"]
+        cur.close()
+    return render_template("admin/gates.html", gates=gates, inside_count=inside_count)
+
+
+@app.route("/admin/gates/<int:gate_id>/lanes", methods=["POST"])
+@login_required("ADMIN")
+def admin_lane_create(gate_id):
+    try:
+        lane_name = read_text("lane_name", 50, "Lane name is required")
+        direction = request.form.get("direction", "").strip()
+        if direction not in ("IN", "OUT"):
+            raise FormError("Choose IN or OUT")
+        with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT gate_id FROM gates WHERE gate_id = %s", (gate_id,))
+            if cur.fetchone() is None:
+                abort(404)
+            cur.execute(
+                "INSERT INTO gate_lanes (gate_id, lane_name, direction) VALUES (%s, %s, %s)",
+                (gate_id, lane_name, direction),
+            )
+            conn.commit()
+            cur.close()
+        flash(f"Lane added to gate {gate_id}")
+    except (FormError, MySQLError) as e:
+        flash(f"Could not add lane: {error_text(e)}")
+    return redirect(url_for("admin_gates"))
+
+
+@app.route("/admin/gates/<int:gate_id>/lanes/<int:lane_id>/rename", methods=["POST"])
+@login_required("ADMIN")
+def admin_lane_rename(gate_id, lane_id):
+    try:
+        lane_name = read_text("lane_name", 50, "Lane name is required")
+        with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT lane_id FROM gate_lanes WHERE lane_id = %s AND gate_id = %s FOR UPDATE",
+                        (lane_id, gate_id))
+            if cur.fetchone() is None:
+                abort(404)
+            cur.execute("UPDATE gate_lanes SET lane_name = %s WHERE lane_id = %s AND gate_id = %s",
+                        (lane_name, lane_id, gate_id))
+            conn.commit()
+            cur.close()
+        flash(f"Lane {lane_id} renamed")
+    except (FormError, MySQLError) as e:
+        flash(f"Could not rename lane: {error_text(e)}")
+    return redirect(url_for("admin_gates"))
+
+
+@app.route("/admin/gates/<int:gate_id>/lanes/<int:lane_id>/direction", methods=["POST"])
+@login_required("ADMIN")
+def admin_lane_direction(gate_id, lane_id):
+    direction = request.form.get("direction", "").strip()
+    if direction not in ("IN", "OUT"):
+        flash("Choose IN or OUT")
+        return redirect(url_for("admin_gates"))
+    try:
+        with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
+            cur = conn.cursor(dictionary=True)
+            cur.execute("SELECT direction FROM gate_lanes WHERE lane_id = %s AND gate_id = %s FOR UPDATE",
+                        (lane_id, gate_id))
+            row = cur.fetchone()
+            if row is None:
+                abort(404)
+            old_direction = row["direction"]
+            cur.execute("UPDATE gate_lanes SET direction = %s WHERE lane_id = %s AND gate_id = %s",
+                        (direction, lane_id, gate_id))
+            conn.commit()
+            cur.close()
+        flash(f"Lane {lane_id} direction changed from {old_direction} to {direction}")
+    except MySQLError as e:
+        flash(f"Could not change lane direction: {error_text(e)}")
+    return redirect(url_for("admin_gates"))
+
+
+@app.route("/admin/gates/<int:gate_id>/lanes/<int:lane_id>/deactivate", methods=["GET", "POST"])
+@login_required("ADMIN")
+def admin_lane_deactivate(gate_id, lane_id):
+    if request.method == "GET":
+        with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
+            lane, inside_count, has_other_out = lane_deactivation_state(conn, gate_id, lane_id)
+        if lane["status"] == "INACTIVE":
+            flash("This lane is already inactive")
+            return redirect(url_for("admin_gates"))
+        if lane["direction"] == "OUT" and inside_count and not has_other_out:
+            flash(f"Cannot deactivate this OUT lane: {inside_count} vehicle(s) are inside and no other Gate has an active OUT lane")
+            return redirect(url_for("admin_gates"))
+        return render_template("admin/lane_deactivate.html", lane=lane,
+                               inside_count=inside_count, needs_confirmation=bool(
+                                   lane["direction"] == "OUT" and inside_count and has_other_out))
+
+    if request.form.get("confirmed") != "yes":
+        flash("Confirm lane deactivation before continuing")
+        return redirect(url_for("admin_gates"))
+    try:
+        with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
+            # Serialize deactivations that could otherwise each observe the other's OUT lane.
+            cur = conn.cursor()
+            cur.execute("SELECT gate_id FROM gates ORDER BY gate_id FOR UPDATE")
+            cur.fetchall()
+            cur.close()
+            lane, inside_count, has_other_out = lane_deactivation_state(conn, gate_id, lane_id, lock=True)
+            if lane["status"] == "INACTIVE":
+                conn.rollback()
+                flash("This lane is already inactive")
+                return redirect(url_for("admin_gates"))
+            if lane["direction"] == "OUT" and inside_count and not has_other_out:
+                conn.rollback()
+                flash(f"Cannot deactivate this OUT lane: {inside_count} vehicle(s) are inside and no other Gate has an active OUT lane")
+                return redirect(url_for("admin_gates"))
+            cur = conn.cursor()
+            cur.execute("UPDATE gate_lanes SET status = 'INACTIVE' WHERE lane_id = %s AND gate_id = %s",
+                        (lane_id, gate_id))
+            conn.commit()
+            cur.close()
+        flash(f"Lane {lane_id} deactivated")
+    except MySQLError as e:
+        flash(f"Could not deactivate lane: {error_text(e)}")
+    return redirect(url_for("admin_gates"))
+
+
+
+# ---------------------------------------------------------------- Admin: access policies
+
+def policy_reference_options(conn):
+    cur = conn.cursor(dictionary=True)
+    cur.execute("SELECT person_type_id, name FROM person_types ORDER BY person_type_id")
+    person_types = cur.fetchall()
+    cur.execute("SELECT vehicle_type_id, name FROM vehicle_types ORDER BY vehicle_type_id")
+    vehicle_types = cur.fetchall()
+    cur.execute("SELECT gate_id, gate_name FROM gates ORDER BY gate_name, gate_id")
+    gates = cur.fetchall()
+    cur.close()
+    return person_types, vehicle_types, gates
+
+
+def parse_policy_form():
+    def optional_id(name, label, maximum):
+        raw = request.form.get(name, "").strip()
+        if not raw:
+            return None
+        try:
+            value = int(raw)
+        except ValueError:
+            raise FormError(f"Choose a valid {label}") from None
+        if not 1 <= value <= maximum:
+            raise FormError(f"Choose a valid {label}")
+        return value
+
+    def parse_time(name, label):
+        raw = request.form.get(name, "").strip()
+        if not raw:
+            return None
+        for fmt in ("%H:%M", "%H:%M:%S"):
+            try:
+                return datetime.strptime(raw, fmt).strftime("%H:%M:%S")
+            except ValueError:
+                pass
+        raise FormError(f"Enter a valid {label}")
+
+    person_type_id = optional_id("person_type_id", "person type", 255)
+    vehicle_type_id = optional_id("vehicle_type_id", "vehicle type", 255)
+    gate_id = optional_id("gate_id", "gate", 65535)
+    time_from, time_to = parse_time("time_from", "start time"), parse_time("time_to", "end time")
+    if (time_from is None) != (time_to is None):
+        raise FormError("Enter both time bounds, or leave both empty for all day")
+    if time_from is not None and time_from == time_to:
+        raise FormError("The start and end time must be different")
+
+    action = request.form.get("action", "").strip()
+    status = request.form.get("status", "").strip()
+    if action not in ("ALLOW", "DENY"):
+        raise FormError("Choose ALLOW or DENY")
+    if status not in ("ACTIVE", "INACTIVE"):
+        raise FormError("Choose ACTIVE or INACTIVE")
+    try:
+        priority = int(request.form.get("priority", "").strip())
+    except ValueError:
+        raise FormError("Priority must be a whole number") from None
+    if not 0 <= priority <= 65535:
+        raise FormError("Priority must be between 0 and 65535")
+
+    dwell_raw = request.form.get("max_dwell_minutes", "").strip()
+    max_dwell_minutes = None
+    if dwell_raw:
+        try:
+            max_dwell_minutes = int(dwell_raw)
+        except ValueError:
+            raise FormError("Maximum dwell must be a whole number") from None
+        if not 1 <= max_dwell_minutes <= 4294967295:
+            raise FormError("Maximum dwell must be a positive whole number")
+        if action != "ALLOW":
+            raise FormError("A maximum dwell limit is only valid for ALLOW policies")
+
+    return (person_type_id, vehicle_type_id, gate_id, time_from, time_to,
+            action, priority, max_dwell_minutes, status)
+
+
+@app.route("/admin/policies")
+@login_required("ADMIN")
+def admin_policies():
+    raw_id = request.args.get("policy_id", "").strip()
+    raw_person = request.args.get("person_type_id", "").strip()
+    raw_vehicle = request.args.get("vehicle_type_id", "").strip()
+    raw_gate = request.args.get("gate_id", "").strip()
+    action_q = request.args.get("action", "").strip()
+    status_q = request.args.get("status", "").strip()
+    sort_q = request.args.get("sort", "priority").strip()
+    sort_sql = {
+        "priority": "p.priority DESC, p.policy_id ASC",
+        "id": "p.policy_id ASC",
+        "gate": "(g.gate_name IS NOT NULL) ASC, g.gate_name ASC, p.policy_id ASC",
+    }
+    if sort_q not in sort_sql:
+        sort_q = "priority"
+
+    filters, args, invalid = [], [], False
+    for raw, column, maximum in (
+        (raw_id, "p.policy_id", 65535), (raw_person, "p.person_type_id", 255),
+        (raw_vehicle, "p.vehicle_type_id", 255), (raw_gate, "effective gate", 65535),
+    ):
+        if not raw:
+            continue
+        try:
+            value = int(raw)
+        except ValueError:
+            invalid = True
+            break
+        if not 1 <= value <= maximum:
+            invalid = True
+            break
+        filters.append("(p.gate_id = %s OR p.gate_id IS NULL)" if column == "effective gate"
+                       else f"{column} = %s")
+        args.append(value)
+    if action_q and action_q not in ("ALLOW", "DENY"):
+        invalid = True
+    elif action_q:
+        filters.append("p.action = %s")
+        args.append(action_q)
+    if status_q and status_q not in ("ACTIVE", "INACTIVE"):
+        invalid = True
+    elif status_q:
+        filters.append("p.status = %s")
+        args.append(status_q)
+
+    with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
+        person_types, vehicle_types, gates = policy_reference_options(conn)
+        policies = []
+        if invalid:
+            flash("One or more policy filters are invalid")
+        else:
+            cur = conn.cursor(dictionary=True)
+            sql = (
+                "SELECT p.policy_id, pt.name AS person_type_name, vt.name AS vehicle_type_name, "
+                "p.gate_id, g.gate_name, p.time_from, p.time_to, p.action, p.priority, "
+                "p.max_dwell_minutes, p.status, "
+                "EXISTS (SELECT 1 FROM parking_sessions s WHERE s.policy_id = p.policy_id) AS is_used "
+                "FROM access_policies p "
+                "LEFT JOIN person_types pt ON pt.person_type_id = p.person_type_id "
+                "LEFT JOIN vehicle_types vt ON vt.vehicle_type_id = p.vehicle_type_id "
+                "LEFT JOIN gates g ON g.gate_id = p.gate_id"
+            )
+            if filters:
+                sql += " WHERE " + " AND ".join(filters)
+            cur.execute(sql + " ORDER BY " + sort_sql[sort_q], args)
+            policies = cur.fetchall()
+            cur.close()
+    return render_template(
+        "admin/policies.html", policies=policies, person_types=person_types,
+        vehicle_types=vehicle_types, gates=gates, policy_id_q=raw_id,
+        person_type_q=raw_person, vehicle_type_q=raw_vehicle, gate_q=raw_gate,
+        action_q=action_q, status_q=status_q, sort_q=sort_q,
+    )
+
+
+@app.route("/admin/policies/new", methods=["GET", "POST"])
+@login_required("ADMIN")
+def admin_policy_create():
+    form = request.form.to_dict() if request.method == "POST" else {}
+    if request.method == "POST":
+        try:
+            values = parse_policy_form()
+            with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "INSERT INTO access_policies "
+                    "(person_type_id, vehicle_type_id, gate_id, time_from, time_to, "
+                    "action, priority, max_dwell_minutes, status) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)", values,
+                )
+                policy_id = cur.lastrowid
+                conn.commit()
+                cur.close()
+            flash(
+                f"Policy {policy_id} created. Existing policies were not deactivated; "
+                "review active matching rules and their priority before relying on this rule."
+            )
+            return redirect(url_for("admin_policies"))
+        except FormError as e:
+            flash(str(e))
+        except MySQLError as e:
+            flash(f"Could not create policy: {error_text(e)}")
+            return redirect(url_for("admin_policy_create"))
+
+    with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
+        person_types, vehicle_types, gates = policy_reference_options(conn)
+    return render_template(
+        "admin/policy_form.html", person_types=person_types,
+        vehicle_types=vehicle_types, gates=gates, form=form,
+    )
+
+
+def policy_for_confirmation(policy_id, action):
+    with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
+        cur = conn.cursor(dictionary=True)
+        cur.execute(
+            "SELECT p.policy_id, pt.name AS person_type_name, vt.name AS vehicle_type_name, "
+            "p.gate_id, g.gate_name, p.time_from, p.time_to, p.action, p.priority, "
+            "p.max_dwell_minutes, p.status FROM access_policies p "
+            "LEFT JOIN person_types pt ON pt.person_type_id = p.person_type_id "
+            "LEFT JOIN vehicle_types vt ON vt.vehicle_type_id = p.vehicle_type_id "
+            "LEFT JOIN gates g ON g.gate_id = p.gate_id WHERE p.policy_id = %s",
+            (policy_id,),
+        )
+        policy = cur.fetchone()
+        if policy is not None and action == "delete":
+            cur.execute(
+                "SELECT EXISTS (SELECT 1 FROM parking_sessions WHERE policy_id = %s) AS is_used",
+                (policy_id,),
+            )
+            policy["is_used"] = bool(cur.fetchone()["is_used"])
+        cur.close()
+    if policy is None:
+        abort(404)
+    return policy
+
+
+@app.route("/admin/policies/<int:policy_id>/deactivate", methods=["GET", "POST"])
+@login_required("ADMIN")
+def admin_policy_deactivate(policy_id):
+    if request.method == "GET":
+        return render_template(
+            "admin/policy_confirm.html",
+            policy=policy_for_confirmation(policy_id, "deactivate"), action="deactivate",
+        )
+    if request.form.get("confirmed") != "yes":
+        flash("Confirm policy deactivation before continuing")
+        return redirect(url_for("admin_policies"))
+    try:
+        with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE access_policies SET status = 'INACTIVE' "
+                "WHERE policy_id = %s AND status = 'ACTIVE'", (policy_id,),
+            )
+            changed = cur.rowcount
+            conn.commit()
+            cur.close()
+        flash(f"Policy {policy_id} deactivated" if changed else
+              f"Policy {policy_id} was already inactive or was not found")
+    except MySQLError as e:
+        flash(f"Could not deactivate policy: {error_text(e)}")
+    return redirect(url_for("admin_policies"))
+
+
+@app.route("/admin/policies/<int:policy_id>/delete", methods=["GET", "POST"])
+@login_required("ADMIN")
+def admin_policy_delete(policy_id):
+    if request.method == "GET":
+        return render_template(
+            "admin/policy_confirm.html",
+            policy=policy_for_confirmation(policy_id, "delete"), action="delete",
+        )
+    if request.form.get("confirmed") != "yes":
+        flash("Confirm policy deletion before continuing")
+        return redirect(url_for("admin_policies"))
+    try:
+        with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
+            cur = conn.cursor(dictionary=True)
+            cur.execute(
+                "SELECT policy_id FROM access_policies WHERE policy_id = %s FOR UPDATE",
+                (policy_id,),
+            )
+            if cur.fetchone() is None:
+                abort(404)
+            cur.execute(
+                "SELECT EXISTS (SELECT 1 FROM parking_sessions WHERE policy_id = %s) AS is_used",
+                (policy_id,),
+            )
+            if cur.fetchone()["is_used"]:
+                conn.rollback()
+                flash(f"Policy {policy_id} has session history and cannot be deleted")
+                return redirect(url_for("admin_policies"))
+            cur.execute("DELETE FROM access_policies WHERE policy_id = %s", (policy_id,))
+            conn.commit()
+            cur.close()
+        flash(f"Policy {policy_id} deleted")
+    except MySQLError as e:
+        flash(f"Could not delete policy: {error_text(e)}")
+    return redirect(url_for("admin_policies"))
+
+
 # ---------------------------------------------------------------- Guard
 
 REASONS = {      # reject_reason from the gate procedures -> text the guard reads
