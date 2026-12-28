@@ -8,7 +8,7 @@ COMP3030 – Database and Database Systems · Final Group Project · Fall 2026
 
 ## 📄 Brief Description
 
-VinUniversity currently operates two vehicle gates, and more gates may be opened in the future. Campus security confirmed that a vehicle has to exit through the same gate it entered, so that nobody can take another person's vehicle. We believe the rule exists because the gates do not share data. It is inconvenient for drivers and gives no support for lending a vehicle to someone else.
+VinUniversity currently operates two vehicle gates, and more gates may be opened in the future. In our daily use of the gates, a vehicle has to exit through the same gate it entered, presumably so that nobody can take another person's vehicle. We believe the rule exists because the gates do not share data. It is inconvenient for drivers and gives no support for lending a vehicle to someone else.
 
 **CampusFlow** replaces this gate-bound control with **one centralized MySQL database shared by every gate**. Access control moves from the *gate* to the *data*: anyone with a valid authorization can take the vehicle out, through any gate.
 

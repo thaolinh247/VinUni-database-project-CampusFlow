@@ -85,7 +85,7 @@ Pham Thao Linh & V202502127 \\
 
 \section{Overview}
 
-CampusFlow is a vehicle access management system for the gates of VinUniversity. The university operates two vehicle gates, and more may be added. Campus security confirmed that a vehicle must currently exit through the gate it entered; the gates do not share data. CampusFlow introduces one MySQL database shared by every gate. Authorization is attached to the vehicle and its current parking session, not to a gate. A vehicle can therefore exit through any active gate with a valid credential: the owner's card, a short-lived QR access code created by the owner for another driver, or a temporary pass issued by a guard.
+CampusFlow is a vehicle access management system for the gates of VinUniversity. The university operates two vehicle gates, and more may be added. In the team's daily use of the gates, a vehicle must exit through the gate it entered, which suggests that the gates do not share data. CampusFlow introduces one MySQL database shared by every gate. Authorization is attached to the vehicle and its current parking session, not to a gate. A vehicle can therefore exit through any active gate with a valid credential: the owner's card, a short-lived QR access code created by the owner for another driver, or a temporary pass issued by a guard.
 
 Parking slot allocation is out of scope, as the university does not limit parking capacity. Camera and card-reader hardware is not integrated; a gate simulator calls the same stored procedures a real gate would. The target platform is MySQL 8.4 LTS with a Python Flask web application. All scripts, including the full DDL, procedures, triggers and tests, are available at \url{https://github.com/thaolinh247/VinUni-database-project-CampusFlow}.
 
@@ -118,7 +118,7 @@ Authentication & Role-based login (FR16) \\
 \item \textbf{Consistency.} The invariants of Section~\ref{sec:invariants} hold even when several gates act at the same instant.
 \item \textbf{Concurrency.} Different vehicles are processed in parallel; requests for the same vehicle are handled one after another (Section~\ref{sec:concurrency}).
 \item \textbf{Security.} Each role has only the privileges it needs, and full licence plates, raw card identifiers, access codes and passwords never reach the database in plain text; a partly masked plate is stored for display (Section~\ref{sec:security}).
-\item \textbf{Auditability.} Every gate request that is processed is logged once, and administrative changes to reference data, vehicles and permits are recorded; both logs are append-only (Section~\ref{sec:audit}).
+\item \textbf{Auditability.} Each distinct gate request on a known lane is logged once. A retry returns the previously recorded result, and a request that reuses an existing identifier with different content is refused without a new entry. Administrative changes to reference data, vehicles and permits are recorded; both logs are append-only (Section~\ref{sec:audit}).
 \item \textbf{Performance.} Gate lookups use the unique and plate indexes already in the schema. Four further indexes serve the report queries. They were chosen from the workload, and rows read and execution time were compared before and after, at 10,000 and 100,000 gate events (Section~\ref{sec:testing}).
 \item \textbf{Scalability.} A new gate or lane is added as data, without a schema change.
 \item \textbf{Reproducibility.} The whole database can be rebuilt from the scripts and seed data in the repository.
@@ -487,7 +487,7 @@ A retried gate request must have the same effect as the original (FR6). Two colu
 \tightlist
 \item \textbf{Origin and scope.} The gate controller generates the \texttt{request\_\allowbreak{}id} (at most 64 characters) once per physical request and reuses it for every retry. It is unique across all gates and for all time, because the key is global and the log is append-only. A new scan, including a guard override after a rejection, needs a new \texttt{request\_\allowbreak{}id}. Identifiers are compared without regard to case.
 \item \textbf{Replay.} If an event with the same id and fingerprint exists, the procedure returns the stored result, reject reason and session id, and writes nothing. If an entry committed but the response was lost, the retry returns the original ACCEPTED result, not \texttt{DUPLICATE\_\allowbreak{}ENTRY}.
-\item \textbf{Concurrent requests with the same id.} Both calls lock the same vehicle row; the second waits, repeats the lookup and returns the first call's result. If the plate is unknown there is no row to lock and both may reach the insert. The loser hits the unique key (error 1062), rolls back its entire transaction and returns the winner's stored result.
+\item \textbf{Concurrent requests with the same id.} When the content is identical and the vehicle is known, both calls lock the same vehicle row; the second waits, repeats the lookup and returns the first call's result. If the plate is unknown there is no row to lock and both may reach the insert. The loser hits the unique key (error 1062), rolls back its entire transaction and returns the winner's stored result.
 \item \textbf{Same id, different content.} If the fingerprint differs, the procedure returns REJECTED with \texttt{REQUEST\_\allowbreak{}CONFLICT} and no session, and writes nothing, also when the two requests arrive at the same instant. Otherwise vehicle B, reusing the id of vehicle A's accepted request, would receive ACCEPTED without a session. The conflict is not logged, because the id is already taken; the gate must send the request again under a new id.
 \end{enumerate}
 
@@ -620,7 +620,7 @@ Unexpected errors, broken invariants & 0 \\
 
 The seed fixes the requests that each thread draws, but not how the threads interleave, so counts vary slightly between runs. At night the policies on the side gate and on visitors reject many more entries.
 
-\textbf{Gate latency.} The same workload was run with 1 to 32 concurrent clients (Table~\ref{tab:latency}). Client and server shared one virtual machine with two virtual CPUs (Intel Xeon, 2.30~GHz) and 7~GB of memory, with default server settings and the report indexes loaded. Each client sends its next request as soon as the previous one is answered. Throughput stops growing at 4 clients on this machine; beyond that, more clients only wait longer. With 32 clients, 99\% of the calls are still answered within 0.15~s. Two gates send far fewer requests than this. The figures cover the database call only, not cameras, card readers or the network.
+\textbf{Gate latency.} The same workload was run with 1 to 32 concurrent clients (Table~\ref{tab:latency}). Client and server shared one virtual machine with two virtual CPUs (Intel Xeon, 2.30~GHz) and 7~GB of memory, with default server settings and the report indexes loaded. Each client sends its next request as soon as the previous one is answered. Throughput peaks at 564 calls per second with four clients and gradually declines as concurrency increases. With 32 clients, 99\% of the calls are still answered within 0.15~s. The figures cover the database call only, not cameras, card readers or the network.
 
 \begin{table}[htbp]\centering\small
 \caption{Gate calls under concurrent load (MySQL 8.4.2, 10,000 workload iterations per row, second of two runs; the runs differ by at most 10\%).}\label{tab:latency}
@@ -637,7 +637,7 @@ The seed fixes the requests that each thread draws, but not how the threads inte
 \end{tabular}
 \end{table}
 
-\textbf{Query performance.} Eight queries, seven for reports and one for the open-alert list, were measured with EXPLAIN ANALYZE on synthetic histories of 10,000 and 100,000 gate events, before and after adding the indexes in \texttt{indexes.sql}. These cover the entry time and exit time of sessions, the person type with the entry time, and the time of gate events. All measurements ran on MySQL 8.4.2, on the machine described above. Table~\ref{tab:bench} gives the results at 100,000 events.
+\textbf{Query performance.} Eight queries, seven for reports and one for the open-alert list, were measured with EXPLAIN ANALYZE on synthetic histories of 10,000 and 100,000 gate events, before and after adding the indexes in \texttt{indexes.sql}. These cover the entry time and exit time of sessions, the person type with the entry time, and the time of gate events. All measurements ran on MySQL 8.4.2, on the machine described above. Table~\ref{tab:bench} gives one run at 100,000 events; each time is the median of three executions.
 
 \begin{table}[htbp]\centering\small
 \caption{Report queries at 100,000 gate events, before and after adding the indexes (MySQL 8.4.2; median of three executions).}\label{tab:bench}
@@ -658,15 +658,15 @@ Open alerts & 608 & 608 & 0.5 & 0.6 \\
 \end{tabular}
 \end{table}
 
-The indexes reduce the rows read by every query limited to one month or to open sessions. Monthly traffic reads the whole history and read 16\% more rows, so its shorter time is not credited to the indexes. The open-alert list uses none of them. Times vary between runs, so small differences are not conclusive. The benchmark was run twice and Table~\ref{tab:bench} gives the second run; in the first, daily traffic was slower with the indexes (64 to 82~ms), so they are not credited with its shorter time either.
+The indexes reduce the rows read by every query limited to one month or to open sessions. Three further runs, each on a rebuilt database, showed the same reduction, and each of these queries was faster in every run; daily traffic, for example, took 69 to 70~ms before and 41 to 49~ms after. Monthly traffic reads the whole history, so the indexes do not help it: with them it read 520,743 rows, and without them between 449,107 and 520,738, depending on the run. Its shorter time is therefore not credited to the indexes. The open-alert list uses none of them. Times vary between runs, so small differences are not conclusive.
 
 \textbf{Report totals.} The script \texttt{sim/\allowbreak{}check\_\allowbreak{}reports.py} runs the 13 report statements in \texttt{reports\_\allowbreak{}traffic.sql} and \texttt{check\_\allowbreak{}reports.sql} and compares each result with one recomputed from the base tables, without the analyst views. On the history of 100,000 events all 13 agree, on MySQL 8.4.2 and 8.0.46. It is run separately and is not among the 265 checks.
 
-\textbf{Limits.} These results are evidence, not proof: untested combinations may still deadlock. The benchmark times are medians of three executions, and the simulator does not test access codes under load. The test suites need no report indexes; on MySQL 8.4.2 all 265 checks were also run with the indexes loaded, and passed.
+\textbf{Limits.} These results are evidence, not proof: untested combinations may still deadlock. The simulator does not test access codes under load. The test suites need no report indexes; on MySQL 8.4.2 all 265 checks were also run with the indexes loaded, and passed.
 
 \section{Task Division}\label{sec:tasks}
 
-Table~\ref{tab:tasks} gives each member's responsibilities. At the date of this document, the administration pages for policies and gates and the analyst charts are not finished; the analyst page shows tables. Table~\ref{tab:status} shows where each requirement is implemented and how it is verified.
+Table~\ref{tab:tasks} gives each member's responsibilities. At the date of this document, the administration pages for policies and gates and the analyst charts, both assigned to Le Hai Ngoc, are not finished; the analyst page shows tables. Table~\ref{tab:status} shows where each requirement is implemented and how it is verified.
 
 \begin{table}[!htbp]\centering\small
 \caption{Task division.}\label{tab:tasks}
@@ -677,7 +677,7 @@ Table~\ref{tab:tasks} gives each member's responsibilities. At the date of this 
 Nguyen Minh Quyen & Database Architect & Requirements, ERD, normalization and DDL; procedures for entry, exit, codes, passes, permits and sales; constraint, procedure and concurrency tests; design document and ERD figures \\
 Huynh Le Hoang Ngoc & Security \& Testing & Role accounts, privileges, views, audit triggers and encryption; registration, ban and alert procedures and scheduled jobs; gate simulator and security tests; guard web pages (with Le Hai Ngoc) \\
 Pham Thao Linh & Analytics \& Performance & Synthetic histories of 10,000 and 100,000 gate events; daily, monthly and yearly traffic reports; peak-hour, dwell-time, cross-gate and delivery reports; index selection and EXPLAIN benchmarks \\
-Le Hai Ngoc & Web Developer & Flask application and role-based login; administration pages for people, vehicles, permits, policies, gates and bans; owner pages for vehicles, codes and history; administrator and analyst dashboards \\
+Le Hai Ngoc & Web Developer & Flask application and role-based login; administration pages for people, vehicles, permits and bans; owner pages for vehicles, codes and history; administrator and analyst dashboards \\
 \bottomrule
 \end{tabular}
 \end{table}

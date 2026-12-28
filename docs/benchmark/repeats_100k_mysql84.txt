@@ -1,0 +1,69 @@
+Three repeats of sim/benchmark.py at 100,000 gate events on MySQL 8.4.2, the database rebuilt before each.
+Same machine for client and server: 2 virtual CPUs, 7 GB RAM, default server settings. Result tables only.
+
+== repeat 1, before the indexes
+MySQL 8.4.2, 100000 gate_events
+query                             median ms  rows read  rows out
+Q1 daily traffic, one month            70.0     134982        60
+Q2 monthly traffic, all data          504.0     520738        26
+Q3 peak hours, one month               34.1      63653        16
+Q4 dwell time, one month               37.0      63642         5
+Q5 cross-gate, one month               25.6      54184         2
+Q6 on campus now                       13.7      47682         7
+Q7 rejected scans, one month           32.9     100770         4
+Q8 open alerts                          0.4        608        50
+== repeat 1, after the indexes
+MySQL 8.4.2, 100000 gate_events
+query                             median ms  rows read  rows out
+Q1 daily traffic, one month            48.9      49448        60
+Q2 monthly traffic, all data          480.0     520743        26
+Q3 peak hours, one month               21.1      20893        16
+Q4 dwell time, one month               24.9      20882         5
+Q5 cross-gate, one month               14.9      11335         2
+Q6 on campus now                        0.3        248         7
+Q7 rejected scans, one month           11.1       8814         4
+Q8 open alerts                          0.4        608        50
+== repeat 2, before the indexes
+MySQL 8.4.2, 100000 gate_events
+query                             median ms  rows read  rows out
+Q1 daily traffic, one month            69.1     134982        60
+Q2 monthly traffic, all data          486.0     449107        26
+Q3 peak hours, one month               31.6      63653        16
+Q4 dwell time, one month               29.6      63642         5
+Q5 cross-gate, one month               20.6      54184         2
+Q6 on campus now                       11.5      47682         7
+Q7 rejected scans, one month           33.2     100770         4
+Q8 open alerts                          0.5        608        50
+== repeat 2, after the indexes
+MySQL 8.4.2, 100000 gate_events
+query                             median ms  rows read  rows out
+Q1 daily traffic, one month            40.7      49448        60
+Q2 monthly traffic, all data          417.0     520743        26
+Q3 peak hours, one month               22.5      20893        16
+Q4 dwell time, one month               20.9      20882         5
+Q5 cross-gate, one month               12.8      11335         2
+Q6 on campus now                        0.4        248         7
+Q7 rejected scans, one month           10.8       8814         4
+Q8 open alerts                          0.4        608        50
+== repeat 3, before the indexes
+MySQL 8.4.2, 100000 gate_events
+query                             median ms  rows read  rows out
+Q1 daily traffic, one month            68.8     134982        60
+Q2 monthly traffic, all data          490.0     449110        26
+Q3 peak hours, one month               34.7      63653        16
+Q4 dwell time, one month               38.0      63642         5
+Q5 cross-gate, one month               24.8      54184         2
+Q6 on campus now                       11.9      47682         7
+Q7 rejected scans, one month           27.6     100770         4
+Q8 open alerts                          0.8        608        50
+== repeat 3, after the indexes
+MySQL 8.4.2, 100000 gate_events
+query                             median ms  rows read  rows out
+Q1 daily traffic, one month            46.2      49448        60
+Q2 monthly traffic, all data          411.0     520743        26
+Q3 peak hours, one month               18.2      20893        16
+Q4 dwell time, one month               27.3      20882         5
+Q5 cross-gate, one month               12.5      11335         2
+Q6 on campus now                        0.4        248         7
+Q7 rejected scans, one month           11.6       8814         4
+Q8 open alerts                          0.5        608        50
