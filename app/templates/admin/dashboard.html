@@ -1,33 +1,131 @@
 {% extends "base.html" %}
-{% block content %}
-<h4 class="mb-3">Overview</h4>
+{% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='dashboard.css') }}">
+{% endblock %}
 
-<div class="row g-3">
-  <div class="col-md-4">
-    <div class="bg-white p-3 border rounded"><h6>Vehicles on campus</h6><canvas id="campus"></canvas></div>
-  </div>
-  <div class="col-md-4">
-    <div class="bg-white p-3 border rounded"><h6>Entries, last 14 days</h6><canvas id="days"></canvas></div>
-  </div>
-  <div class="col-md-4">
-    <div class="bg-white p-3 border rounded"><h6>Alerts by type</h6><canvas id="alerts"></canvas></div>
+{% block content %}
+<div class="cf-page-header">
+  <div>
+    <h1 class="cf-page-title">Operations Overview</h1>
+    <p class="cf-page-subtitle">Live campus occupancy, gate activity over the last 14 days, and alert status.</p>
   </div>
 </div>
 
+<!-- KPI strip -->
+<div class="row g-3 mb-4">
+  <div class="col-6 col-lg-3">
+    <div class="cf-kpi-card">
+      <div class="cf-kpi-label">Vehicles on campus</div>
+      <div class="cf-kpi-value is-primary">{{ kpis.on_campus }}</div>
+      <div class="cf-kpi-meta">Currently inside gates</div>
+    </div>
+  </div>
+  <div class="col-6 col-lg-3">
+    <div class="cf-kpi-card">
+      <div class="cf-kpi-label">Open alerts</div>
+      <div class="cf-kpi-value {% if kpis.open_alerts > 0 %}is-danger{% endif %}">{{ kpis.open_alerts }}</div>
+      <div class="cf-kpi-meta">Awaiting resolution</div>
+    </div>
+  </div>
+  <div class="col-6 col-lg-3">
+    <div class="cf-kpi-card">
+      <div class="cf-kpi-label">Overstaying now</div>
+      <div class="cf-kpi-value {% if kpis.overstaying > 0 %}is-accent{% endif %}">{{ kpis.overstaying }}</div>
+      <div class="cf-kpi-meta">Past allowed dwell limit</div>
+    </div>
+  </div>
+  <div class="col-6 col-lg-3">
+    <div class="cf-kpi-card">
+      <div class="cf-kpi-label">Rejected today</div>
+      <div class="cf-kpi-value {% if kpis.rejected_today > 0 %}is-danger{% endif %}">{{ kpis.rejected_today }}</div>
+      <div class="cf-kpi-meta">Denied gate attempts</div>
+    </div>
+  </div>
+</div>
+
+<!-- Charts row -->
+<div class="row g-3 mb-4">
+  <div class="col-lg-4">
+    <div class="cf-card">
+      <div class="cf-card-head">
+        <div>
+          <h2 class="cf-card-title">Vehicles on campus</h2>
+          <p class="cf-card-subtitle">Stacked by vehicle type &amp; person type</p>
+        </div>
+      </div>
+      <div class="cf-chart-wrap">
+        <canvas id="adminCampusChart" role="img" aria-label="Bar chart of vehicles currently on campus by vehicle and person type"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-5">
+    <div class="cf-card">
+      <div class="cf-card-head">
+        <div>
+          <h2 class="cf-card-title">Entries &amp; exits, last 14 days</h2>
+          <p class="cf-card-subtitle">Daily accepted gate movements</p>
+        </div>
+      </div>
+      <div class="cf-chart-wrap">
+        <canvas id="adminDailyChart" role="img" aria-label="Line chart of daily entries and exits over the last 14 days"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-3">
+    <div class="cf-card">
+      <div class="cf-card-head">
+        <div>
+          <h2 class="cf-card-title">Alerts by type</h2>
+          <p class="cf-card-subtitle">Open vs resolved</p>
+        </div>
+      </div>
+      <div class="cf-chart-wrap">
+        <canvas id="adminAlertsChart" role="img" aria-label="Horizontal stacked bar chart of open and resolved alerts by type"></canvas>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Quick links -->
+<div class="cf-quick-links mb-4">
+  <span class="cf-quick-label">Manage</span>
+  <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('admin_persons') }}">People</a>
+  <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('admin_vehicles') }}">Vehicles</a>
+  <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('admin_permits') }}">Permits</a>
+  <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('admin_blacklist') }}">Blacklist</a>
+</div>
+
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="{{ url_for('static', filename='charts.js') }}"></script>
 <script>
-const DATA = {{ chart|tojson }};
+(function () {
+  const DATA = {{ chart|tojson }};
+  const P = CFCharts.PALETTE;
 
-function draw(id, type, d) {
-  new Chart(document.getElementById(id), {
-    type: type,
-    data: { labels: d.labels, datasets: [{ data: d.values, label: "" }] },
-    options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } }
-  });
-}
+  CFCharts.bar(
+    "adminCampusChart",
+    DATA.campus.labels,
+    DATA.campus.datasets,
+    { stacked: true, emptyText: "No vehicles currently on campus." }
+  );
 
-draw("campus", "bar", DATA.campus);
-draw("days", "line", DATA.days);
-draw("alerts", "bar", DATA.alerts);
+  CFCharts.dailyTraffic(
+    "adminDailyChart",
+    DATA.daily,
+    { emptyText: "No gate activity in the last 14 days." }
+  );
+
+  CFCharts.bar(
+    "adminAlertsChart",
+    DATA.alerts.labels,
+    [
+      { label: "Open", data: DATA.alerts.open, backgroundColor: P.danger },
+      { label: "Resolved", data: DATA.alerts.resolved, backgroundColor: P.slate },
+    ],
+    { horizontal: true, stacked: true, emptyText: "No alerts recorded yet." }
+  );
+})();
 </script>
 {% endblock %}

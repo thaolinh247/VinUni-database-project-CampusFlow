@@ -329,6 +329,31 @@ def _(c):
     eq(q1(c, "SELECT COUNT(*) FROM gate_events"), before, 'events')
 
 
+@test('D1 admin and analyst dashboards render charts, handle bad filters, and export CSV')
+def _(c):
+    adm = browser(account(c, 'ADMIN')[0])
+    r_adm = adm.get('/admin')
+    eq(r_adm.status_code, 200, 'admin dashboard')
+    for token in ('Operations Overview', 'adminCampusChart', 'adminDailyChart', 'adminAlertsChart', 'dashboard.css', 'charts.js'):
+        check(token in r_adm.text, f'missing {token} on /admin')
+
+    an = browser(account(c, 'ANALYST')[0])
+    for qs in ({}, {'range': '30'}, {'range': '999', 'gate': "'; DROP TABLE x; --"}):
+        r_an = an.get('/analyst', query_string=qs)
+        eq(r_an.status_code, 200, f'/analyst {qs}')
+        for token in ('Traffic Analytics', 'anDailyChart', 'anHoursChart', 'anCampusChart', 'anDwellChart', 'anRejectsChart'):
+            check(token in r_an.text, f'missing {token} on /analyst {qs}')
+    check('last 14 days' in an.get('/analyst', query_string={'range': '999'}).text, 'invalid range falls back to 14d')
+
+    r_csv = an.get('/analyst/export.csv', query_string={'range': '7'})
+    eq(r_csv.status_code, 200, 'csv status')
+    check(r_csv.headers['Content-Type'].startswith('text/csv'), 'csv content-type')
+    check('campusflow_traffic_7d.csv' in r_csv.headers['Content-Disposition'], 'csv filename')
+    lines = r_csv.text.strip().splitlines()
+    eq(lines[0], 'date,gate,entries,exits,avg_7d_total', 'csv header')
+    eq(len(lines), 8, 'csv header + 7 days')
+
+
 def main():
     global web
     root = connect()

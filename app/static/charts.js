@@ -1,0 +1,277 @@
+/* CampusFlow — Shared Chart.js helpers for Admin & Analyst dashboards.
+   Colorblind-safe palette (Deep Blue / Teal / Amber / Slate / Violet / Crimson). */
+
+window.CFCharts = (function () {
+  const PALETTE = {
+    primary: "#0f4c81",
+    secondary: "#0d9488",
+    accent: "#d97706",
+    danger: "#dc2626",
+    slate: "#64748b",
+    violet: "#7c3aed",
+    sky: "#0284c7",
+    grid: "#e2e8f0",
+    tick: "#475569",
+    series: ["#0f4c81", "#0d9488", "#d97706", "#64748b", "#7c3aed", "#0284c7"],
+  };
+
+  const REDUCED_MOTION =
+    window.matchMedia &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  const numFmt = new Intl.NumberFormat("en-US");
+
+  function formatNumber(value) {
+    return numFmt.format(value);
+  }
+
+  function hasNonZero(values) {
+    return Array.isArray(values) && values.some((v) => Number(v) > 0);
+  }
+
+  function showEmpty(canvasId, message) {
+    const canvas = document.getElementById(canvasId);
+    if (!canvas) return;
+    const parent = canvas.parentElement;
+    canvas.hidden = true;
+    const box = document.createElement("div");
+    box.className = "cf-empty";
+    box.setAttribute("role", "status");
+    box.textContent = message || "No data for this period.";
+    parent.appendChild(box);
+  }
+
+  function baseOptions(extra) {
+    return Object.assign(
+      {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: REDUCED_MOTION ? false : { duration: 260 },
+        interaction: { mode: "index", intersect: false },
+        plugins: {
+          legend: {
+            display: true,
+            position: "top",
+            align: "start",
+            labels: {
+              boxWidth: 10,
+              boxHeight: 10,
+              usePointStyle: true,
+              pointStyle: "circle",
+              color: PALETTE.tick,
+              font: { size: 12 },
+              padding: 14,
+            },
+          },
+          tooltip: {
+            backgroundColor: "#0f172a",
+            titleColor: "#f8fafc",
+            bodyColor: "#e2e8f0",
+            padding: 10,
+            cornerRadius: 6,
+            displayColors: true,
+            callbacks: {
+              label: function (ctx) {
+                const raw = ctx.parsed && (typeof ctx.parsed === "object"
+                  ? (ctx.chart.options.indexAxis === "y" ? ctx.parsed.x : ctx.parsed.y)
+                  : ctx.parsed);
+                const label = ctx.dataset.label ? ctx.dataset.label + ": " : "";
+                return label + formatNumber(raw == null ? 0 : raw);
+              },
+            },
+          },
+        },
+      },
+      extra || {}
+    );
+  }
+
+  function bar(canvasId, labels, datasets, opts) {
+    opts = opts || {};
+    const anyData =
+      labels &&
+      labels.length > 0 &&
+      datasets.some((ds) => hasNonZero(ds.data));
+    if (!anyData) {
+      showEmpty(canvasId, opts.emptyText);
+      return null;
+    }
+
+    const horizontal = Boolean(opts.horizontal);
+    const stacked = Boolean(opts.stacked);
+    const styledDatasets = datasets.map((ds, i) =>
+      Object.assign(
+        {
+          backgroundColor: ds.backgroundColor || PALETTE.series[i % PALETTE.series.length],
+          borderRadius: stacked ? 2 : 4,
+          maxBarThickness: horizontal ? 24 : 36,
+        },
+        ds
+      )
+    );
+
+    const scales = horizontal
+      ? {
+          x: {
+            stacked: stacked,
+            beginAtZero: true,
+            grid: { color: PALETTE.grid },
+            ticks: { color: PALETTE.tick, precision: 0 },
+            border: { display: false },
+          },
+          y: {
+            stacked: stacked,
+            grid: { display: false },
+            ticks: { color: PALETTE.tick, autoSkip: false },
+            border: { display: false },
+          },
+        }
+      : {
+          x: {
+            stacked: stacked,
+            grid: { display: false },
+            ticks: { color: PALETTE.tick, maxRotation: 0, autoSkip: true },
+            border: { display: false },
+          },
+          y: {
+            stacked: stacked,
+            beginAtZero: true,
+            grid: { color: PALETTE.grid },
+            ticks: { color: PALETTE.tick, precision: 0 },
+            border: { display: false },
+          },
+        };
+
+    const options = baseOptions({
+      indexAxis: horizontal ? "y" : "x",
+      scales: scales,
+    });
+    if (opts.showLegend === false) {
+      options.plugins.legend.display = false;
+    }
+    if (horizontal) {
+      options.interaction = { mode: "nearest", axis: "y", intersect: false };
+    }
+    if (opts.unit) {
+      options.plugins.tooltip.callbacks.label = function (ctx) {
+        const raw = horizontal ? ctx.parsed.x : ctx.parsed.y;
+        const label = ctx.dataset.label ? ctx.dataset.label + ": " : "";
+        return label + formatNumber(raw == null ? 0 : raw) + " " + opts.unit;
+      };
+    }
+
+    return new Chart(document.getElementById(canvasId), {
+      type: "bar",
+      data: { labels: labels, datasets: styledDatasets },
+      options: options,
+    });
+  }
+
+  function line(canvasId, labels, datasets, opts) {
+    opts = opts || {};
+    const anyData =
+      labels &&
+      labels.length > 0 &&
+      datasets.some((ds) => hasNonZero(ds.data));
+    if (!anyData) {
+      showEmpty(canvasId, opts.emptyText);
+      return null;
+    }
+
+    const styledDatasets = datasets.map((ds, i) => {
+      const color = ds.borderColor || PALETTE.series[i % PALETTE.series.length];
+      return Object.assign(
+        {
+          borderColor: color,
+          backgroundColor: color,
+          borderWidth: 2,
+          tension: 0.25,
+          fill: false,
+          pointRadius: labels.length > 31 ? 0 : 2.5,
+          pointHoverRadius: 5,
+        },
+        ds
+      );
+    });
+
+    const options = baseOptions({
+      scales: {
+        x: {
+          grid: { display: false },
+          ticks: {
+            color: PALETTE.tick,
+            maxRotation: 0,
+            autoSkip: true,
+            maxTicksLimit: 10,
+          },
+          border: { display: false },
+        },
+        y: {
+          beginAtZero: true,
+          grid: { color: PALETTE.grid },
+          ticks: { color: PALETTE.tick, precision: 0 },
+          border: { display: false },
+        },
+      },
+    });
+    if (opts.showLegend === false) {
+      options.plugins.legend.display = false;
+    }
+
+    return new Chart(document.getElementById(canvasId), {
+      type: "line",
+      data: { labels: labels, datasets: styledDatasets },
+      options: options,
+    });
+  }
+
+  function dailyTraffic(canvasId, daily, opts) {
+    opts = opts || {};
+    if (!daily || !daily.labels || daily.labels.length === 0) {
+      showEmpty(canvasId, opts.emptyText);
+      return null;
+    }
+    const anyData =
+      hasNonZero(daily.entries) || hasNonZero(daily.exits);
+    if (!anyData) {
+      showEmpty(canvasId, opts.emptyText);
+      return null;
+    }
+
+    const datasets = [
+      {
+        label: "Entries",
+        data: daily.entries,
+        borderColor: PALETTE.primary,
+        backgroundColor: PALETTE.primary,
+      },
+      {
+        label: "Exits",
+        data: daily.exits,
+        borderColor: PALETTE.secondary,
+        backgroundColor: PALETTE.secondary,
+      },
+    ];
+    if (daily.avg_7d) {
+      datasets.push({
+        label: "7-day avg (total)",
+        data: daily.avg_7d,
+        borderColor: PALETTE.accent,
+        backgroundColor: PALETTE.accent,
+        borderDash: [5, 4],
+        borderWidth: 2,
+        pointRadius: 0,
+        pointHoverRadius: 4,
+      });
+    }
+    return line(canvasId, daily.labels, datasets, opts);
+  }
+
+  return {
+    PALETTE: PALETTE,
+    bar: bar,
+    line: line,
+    dailyTraffic: dailyTraffic,
+    showEmpty: showEmpty,
+  };
+})();

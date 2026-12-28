@@ -1,26 +1,262 @@
 {% extends "base.html" %}
+{% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='dashboard.css') }}">
+{% endblock %}
+
 {% block content %}
-<h4 class="mb-3">Analyst overview</h4>
+<div class="cf-page-header">
+  <div>
+    <h1 class="cf-page-title">Traffic Analytics</h1>
+    <p class="cf-page-subtitle">
+      Anonymized traffic trends for the last {{ days }} days{% if gate %} &middot; {{ gate }}{% else %} &middot; All gates{% endif %}.
+    </p>
+  </div>
 
-<h6>Vehicles on campus now</h6>
-<table class="table table-sm bg-white border mb-4">
-  <thead class="table-light"><tr><th>Vehicle type</th><th>Person type</th><th>Count</th></tr></thead>
-  <tbody>
-  {% for r in on_campus %}
-    <tr><td>{{ r.vehicle_type }}</td><td>{{ r.person_type }}</td><td>{{ r.n }}</td></tr>
-  {% else %}<tr><td colspan="3" class="text-muted">None</td></tr>
-  {% endfor %}
-  </tbody>
-</table>
+  <form method="get" class="cf-filter-bar" aria-label="Dashboard filters">
+    <div class="btn-group cf-range-group" role="group" aria-label="Date range">
+      {% for r in valid_ranges %}
+        <a class="btn btn-outline-secondary {% if days == r %}active{% endif %}"
+           href="{{ url_for('analyst_home', range=r, gate=gate or None) }}">{{ r }}d</a>
+      {% endfor %}
+    </div>
+    <input type="hidden" name="range" value="{{ days }}">
+    <label for="gateFilter" class="visually-hidden">Gate</label>
+    <select id="gateFilter" name="gate" class="form-select form-select-sm" style="width: auto; min-width: 150px;"
+            onchange="this.form.submit()">
+      <option value="">All gates</option>
+      {% for g in gates %}
+        <option value="{{ g }}" {% if gate == g %}selected{% endif %}>{{ g }}</option>
+      {% endfor %}
+    </select>
+    <noscript><button type="submit" class="btn btn-outline-secondary btn-sm">Apply</button></noscript>
+    <a class="btn btn-outline-primary btn-sm"
+       href="{{ url_for('analyst_export_csv', range=days, gate=gate or None) }}">Export CSV</a>
+  </form>
+</div>
 
-<h6>Entries, last 14 days</h6>
-<table class="table table-sm bg-white border">
-  <thead class="table-light"><tr><th>Day</th><th>Entries</th></tr></thead>
-  <tbody>
-  {% for r in per_day %}
-    <tr><td>{{ r.day }}</td><td>{{ r.n }}</td></tr>
-  {% else %}<tr><td colspan="2" class="text-muted">None</td></tr>
-  {% endfor %}
-  </tbody>
-</table>
+<!-- KPI strip -->
+<div class="row g-3 mb-4">
+  <div class="col-6 col-lg-3">
+    <div class="cf-kpi-card">
+      <div class="cf-kpi-label">Total entries</div>
+      <div class="cf-kpi-value is-primary">{{ kpis.total_entries }}</div>
+      <div class="cf-kpi-meta">Last {{ days }} days</div>
+    </div>
+  </div>
+  <div class="col-6 col-lg-3">
+    <div class="cf-kpi-card">
+      <div class="cf-kpi-label">Avg dwell time</div>
+      <div class="cf-kpi-value">{% if kpis.avg_dwell is not none %}{{ kpis.avg_dwell }} <span class="fs-6 fw-normal text-muted">min</span>{% else %}&mdash;{% endif %}</div>
+      <div class="cf-kpi-meta">Completed visits</div>
+    </div>
+  </div>
+  <div class="col-6 col-lg-3">
+    <div class="cf-kpi-card">
+      <div class="cf-kpi-label">Overstayed</div>
+      <div class="cf-kpi-value {% if kpis.overstayed > 0 %}is-accent{% endif %}">{{ kpis.overstayed }}</div>
+      <div class="cf-kpi-meta">Exceeded dwell limit</div>
+    </div>
+  </div>
+  <div class="col-6 col-lg-3">
+    <div class="cf-kpi-card">
+      <div class="cf-kpi-label">Reject rate</div>
+      <div class="cf-kpi-value {% if kpis.reject_rate >= 10 %}is-danger{% endif %}">{{ kpis.reject_rate }}<span class="fs-6 fw-normal text-muted">%</span></div>
+      <div class="cf-kpi-meta">{{ kpis.rejected_events }} of {{ kpis.total_events }} requests</div>
+    </div>
+  </div>
+</div>
+
+<!-- Primary row: Daily trend + Peak hours -->
+<div class="row g-3 mb-3">
+  <div class="col-lg-8">
+    <div class="cf-card">
+      <div class="cf-card-head">
+        <div>
+          <h2 class="cf-card-title">Daily entries &amp; exits</h2>
+          <p class="cf-card-subtitle">Includes 7-day moving average of combined traffic (FR14)</p>
+        </div>
+      </div>
+      <div class="cf-chart-wrap is-tall">
+        <canvas id="anDailyChart" role="img" aria-label="Line chart of daily entries, exits, and 7-day moving average"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-4">
+    <div class="cf-card">
+      <div class="cf-card-head">
+        <div>
+          <h2 class="cf-card-title">Peak hours</h2>
+          <p class="cf-card-subtitle">Entries by hour of day, 00:00&ndash;23:00 (FR15)</p>
+        </div>
+      </div>
+      <div class="cf-chart-wrap is-tall">
+        <canvas id="anHoursChart" role="img" aria-label="Bar chart of entries by hour of day"></canvas>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Secondary row: Occupancy, Dwell time, Reject reasons -->
+<div class="row g-3 mb-4">
+  <div class="col-lg-4">
+    <div class="cf-card">
+      <div class="cf-card-head">
+        <div>
+          <h2 class="cf-card-title">Vehicles on campus now</h2>
+          <p class="cf-card-subtitle">Stacked by vehicle &amp; person type (FR12)</p>
+        </div>
+      </div>
+      <div class="cf-chart-wrap is-compact">
+        <canvas id="anCampusChart" role="img" aria-label="Stacked bar chart of vehicles on campus now"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-4">
+    <div class="cf-card">
+      <div class="cf-card-head">
+        <div>
+          <h2 class="cf-card-title">Avg dwell time &amp; overstays</h2>
+          <p class="cf-card-subtitle">Completed visits by person type (FR15)</p>
+        </div>
+      </div>
+      <div class="cf-chart-wrap is-compact">
+        <canvas id="anDwellChart" role="img" aria-label="Horizontal bar chart of average dwell time and overstayed visits by person type"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-4">
+    <div class="cf-card">
+      <div class="cf-card-head">
+        <div>
+          <h2 class="cf-card-title">Top rejection reasons</h2>
+          <p class="cf-card-subtitle">Denied gate events in window (FR15)</p>
+        </div>
+      </div>
+      <div class="cf-chart-wrap is-compact">
+        <canvas id="anRejectsChart" role="img" aria-label="Horizontal bar chart of top rejection reasons"></canvas>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Accessible data tables for verification -->
+<div class="cf-section-label">Data tables</div>
+<div class="row g-3 mb-4">
+  <div class="col-lg-4">
+    <div class="cf-card">
+      <div class="cf-card-head">
+        <h2 class="cf-card-title">On campus now</h2>
+      </div>
+      <div class="cf-table-scroll">
+        <table class="table table-sm table-hover cf-table">
+          <thead><tr><th>Vehicle</th><th>Person</th><th class="cf-num">Count</th></tr></thead>
+          <tbody>
+          {% for r in on_campus %}
+            <tr><td>{{ r.vehicle_type }}</td><td>{{ r.person_type }}</td><td class="cf-num">{{ r.n }}</td></tr>
+          {% else %}
+            <tr><td colspan="3" class="text-muted text-center py-3">None</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-5">
+    <div class="cf-card">
+      <div class="cf-card-head">
+        <h2 class="cf-card-title">Daily traffic summary</h2>
+      </div>
+      <div class="cf-table-scroll">
+        <table class="table table-sm table-hover cf-table">
+          <thead><tr><th>Day</th><th class="cf-num">Entries</th><th class="cf-num">Exits</th><th class="cf-num">7d avg</th></tr></thead>
+          <tbody>
+          {% for r in daily_table %}
+            <tr>
+              <td style="font-variant-numeric: tabular-nums;">{{ r.day }}</td>
+              <td class="cf-num">{{ r.entries }}</td>
+              <td class="cf-num">{{ r.exits }}</td>
+              <td class="cf-num">{{ r.avg_7d }}</td>
+            </tr>
+          {% else %}
+            <tr><td colspan="4" class="text-muted text-center py-3">None</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-3">
+    <div class="cf-card">
+      <div class="cf-card-head">
+        <h2 class="cf-card-title">Cross-gate exits</h2>
+      </div>
+      <div class="cf-table-scroll">
+        <table class="table table-sm table-hover cf-table">
+          <thead><tr><th>In</th><th>Out</th><th class="cf-num">Exits</th></tr></thead>
+          <tbody>
+          {% for r in cross_gate %}
+            <tr><td>{{ r.entry_gate }}</td><td>{{ r.exit_gate }}</td><td class="cf-num">{{ r.exits }}</td></tr>
+          {% else %}
+            <tr><td colspan="3" class="text-muted text-center py-3">None</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="{{ url_for('static', filename='charts.js') }}"></script>
+<script>
+(function () {
+  const DATA = {{ chart|tojson }};
+  const P = CFCharts.PALETTE;
+
+  CFCharts.dailyTraffic(
+    "anDailyChart",
+    DATA.daily,
+    { emptyText: "No traffic recorded in this window." }
+  );
+
+  const hourColors = DATA.hours.values.map((v) =>
+    DATA.hours.peak > 0 && v === DATA.hours.peak ? P.accent : P.primary
+  );
+  CFCharts.bar(
+    "anHoursChart",
+    DATA.hours.labels,
+    [{ label: "Entries", data: DATA.hours.values, backgroundColor: hourColors }],
+    { showLegend: false, emptyText: "No entries in this window." }
+  );
+
+  CFCharts.bar(
+    "anCampusChart",
+    DATA.campus.labels,
+    DATA.campus.datasets,
+    { stacked: true, emptyText: "No vehicles currently on campus." }
+  );
+
+  CFCharts.bar(
+    "anDwellChart",
+    DATA.dwell.labels,
+    [
+      { label: "Avg min", data: DATA.dwell.avg_minutes, backgroundColor: P.secondary },
+      { label: "Overstayed", data: DATA.dwell.overstayed, backgroundColor: P.danger },
+    ],
+    { horizontal: true, emptyText: "No completed visits in this window." }
+  );
+
+  CFCharts.bar(
+    "anRejectsChart",
+    DATA.rejects.labels,
+    [{ label: "Rejected", data: DATA.rejects.values, backgroundColor: P.danger }],
+    { horizontal: true, showLegend: false, emptyText: "No rejected requests in this window." }
+  );
+})();
+</script>
 {% endblock %}
