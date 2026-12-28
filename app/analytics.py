@@ -7,6 +7,8 @@ Converts Dates and Decimals to plain Python types ready for JSON/Chart.js.
 from datetime import date, timedelta
 
 VALID_RANGES = (7, 14, 30, 90)
+AVG_LEAD = 6           # days before the window that a 7-day average needs
+MONTHS_CHARTED = 12    # the table lists every month
 
 
 def normalize_days(raw):
@@ -45,14 +47,18 @@ def _pivot_stacked(rows, cat_key, series_key, value_key="n"):
 
 
 def _daily_series(rows_in, rows_out, days, include_avg7=False):
-    """Zero-fill daily entries/exits across the trailing `days` window."""
-    today = date.today()
-    start = today - timedelta(days=days - 1)
+    """Zero-fill daily entries/exits across the trailing `days` window.
+
+    With include_avg7 the rows must also cover the AVG_LEAD days before the window: they feed the
+    7-day average of the first days shown, and are not shown themselves.
+    """
+    lead = AVG_LEAD if include_avg7 else 0
+    start = date.today() - timedelta(days=days - 1 + lead)
     map_in = {str(r["day"]): int(r["n"]) for r in rows_in}
     map_out = {str(r["day"]): int(r["n"]) for r in rows_out}
 
     labels, entries, exits, totals = [], [], [], []
-    for i in range(days):
+    for i in range(days + lead):
         d_str = str(start + timedelta(days=i))
         e_in = map_in.get(d_str, 0)
         e_out = map_out.get(d_str, 0)
@@ -62,19 +68,73 @@ def _daily_series(rows_in, rows_out, days, include_avg7=False):
         totals.append(e_in + e_out)
 
     result = {
-        "labels": labels,
-        "short_labels": [lbl[5:] for lbl in labels],  # MM-DD for compact x-axes
-        "entries": entries,
-        "exits": exits,
+        "labels": labels[lead:],
+        "short_labels": [lbl[5:] for lbl in labels[lead:]],  # MM-DD for compact x-axes
+        "entries": entries[lead:],
+        "exits": exits[lead:],
     }
     if include_avg7:
-        avg7 = []
-        for i in range(len(totals)):
-            lo = max(0, i - 6)
-            window = totals[lo:i + 1]
-            avg7.append(round(sum(window) / 7.0, 1))
-        result["avg_7d"] = avg7
+        result["avg_7d"] = [round(sum(totals[i - AVG_LEAD:i + 1]) / 7.0, 1)
+                            for i in range(lead, len(totals))]
     return result
+
+
+def _long_term(conn, gate=None):
+    """Traffic per month and per year (FR14) and deliveries per month (FR15).
+
+    Covers the whole history, not the selected date range; the gate filter applies.
+    Entries count at the entry gate, exits at the exit gate, as in sql/reports_traffic.sql.
+    """
+    entry_where = " WHERE entry_gate = %s" if gate else ""
+    exit_where = " AND exit_gate = %s" if gate else ""
+    cur = conn.cursor(dictionary=True)
+    cur.execute(
+        "SELECT YEAR(t) AS y, MONTH(t) AS m, vehicle_type, person_type, "
+        "       SUM(is_in) AS entries, SUM(1 - is_in) AS exits "
+        "FROM (SELECT entry_time AS t, 1 AS is_in, vehicle_type, person_type "
+        f"      FROM v_an_sessions{entry_where} "
+        "      UNION ALL "
+        "      SELECT exit_time, 0, vehicle_type, person_type "
+        f"      FROM v_an_sessions WHERE exit_time IS NOT NULL{exit_where}) traffic "
+        "GROUP BY y, m, vehicle_type, person_type",
+        (gate, gate) if gate else (),
+    )
+    rows = cur.fetchall()
+    cur.close()
+
+    months, groups, year_totals = {}, {}, {}
+    for r in rows:
+        n_in, n_out = int(r["entries"]), int(r["exits"])
+        month = months.setdefault((r["y"], r["m"]), {"entries": 0, "exits": 0, "deliveries": 0})
+        month["entries"] += n_in
+        month["exits"] += n_out
+        if r["person_type"] == "DELIVERY":
+            month["deliveries"] += n_in
+        group = groups.setdefault((r["y"], r["vehicle_type"], r["person_type"]),
+                                  {"entries": 0, "exits": 0})
+        group["entries"] += n_in
+        group["exits"] += n_out
+        year_totals[r["y"]] = year_totals.get(r["y"], 0) + n_in + n_out
+
+    monthly = []
+    if months:
+        (y, m), last = min(months), max(months)
+        previous = None
+        while (y, m) <= last:                # a month without traffic is shown as 0
+            row = months.get((y, m), {"entries": 0, "exits": 0, "deliveries": 0})
+            total = row["entries"] + row["exits"]
+            change = round(100.0 * (total - previous) / previous, 1) if previous else None
+            monthly.append({"month": f"{y}-{m:02d}", **row, "total": total, "change_pct": change})
+            previous = total
+            y, m = (y, m + 1) if m < 12 else (y + 1, 1)
+
+    yearly = [
+        {"year": y, "vehicle_type": v, "person_type": p, **n,
+         "share_pct": round(100.0 * (n["entries"] + n["exits"]) / year_totals[y], 1)}
+        for (y, v, p), n in groups.items()
+    ]
+    yearly.sort(key=lambda r: (-r["year"], -(r["entries"] + r["exits"]), r["vehicle_type"], r["person_type"]))
+    return monthly, yearly
 
 
 def get_admin_dashboard(conn):
@@ -201,7 +261,7 @@ def get_analyst_dashboard(conn, days=14, gate=None):
         f"FROM v_an_sessions "
         f"WHERE entry_time >= CURDATE() - INTERVAL %s DAY{entry_gate_sql} "
         f"GROUP BY DATE(entry_time)",
-        (interval_days, *gate_arg),
+        (interval_days + AVG_LEAD, *gate_arg),
     )
     in_rows = cur.fetchall()
     cur.execute(
@@ -210,7 +270,7 @@ def get_analyst_dashboard(conn, days=14, gate=None):
         f"WHERE exit_time IS NOT NULL "
         f"  AND exit_time >= CURDATE() - INTERVAL %s DAY{exit_gate_sql} "
         f"GROUP BY DATE(exit_time)",
-        (interval_days, *gate_arg),
+        (interval_days + AVG_LEAD, *gate_arg),
     )
     out_rows = cur.fetchall()
     daily = _daily_series(in_rows, out_rows, days=days, include_avg7=True)
@@ -296,6 +356,15 @@ def get_analyst_dashboard(conn, days=14, gate=None):
     ]
     cur.close()
 
+    # 7. Traffic per month and year (FR14), deliveries per month (FR15)
+    monthly, yearly = _long_term(conn, gate)
+    charted = monthly[-MONTHS_CHARTED:]
+
+    dwell = [
+        {"person_type": r["person_type"], "avg_minutes": int(r["avg_minutes"] or 0),
+         "overstayed": int(r["overstayed"] or 0)}
+        for r in dwell_rows
+    ]
     kpis = {
         "total_entries": int(kpi_s.get("total_entries") or 0),
         "avg_dwell": int(kpi_s["avg_dwell"]) if kpi_s.get("avg_dwell") is not None else None,
@@ -318,9 +387,17 @@ def get_analyst_dashboard(conn, days=14, gate=None):
         },
         "campus": _pivot_stacked(on_campus, "vehicle_type", "person_type"),
         "dwell": {
-            "labels": [r["person_type"] for r in dwell_rows],
-            "avg_minutes": [int(r["avg_minutes"] or 0) for r in dwell_rows],
-            "overstayed": [int(r["overstayed"] or 0) for r in dwell_rows],
+            "labels": [r["person_type"] for r in dwell],
+            "avg_minutes": [r["avg_minutes"] for r in dwell],
+        },
+        "monthly": {
+            "labels": [r["month"] for r in charted],
+            "entries": [r["entries"] for r in charted],
+            "exits": [r["exits"] for r in charted],
+        },
+        "deliveries": {
+            "labels": [r["month"] for r in charted],
+            "values": [r["deliveries"] for r in charted],
         },
         "rejects": {
             "labels": [r["reason"] for r in reject_rows],
@@ -337,4 +414,7 @@ def get_analyst_dashboard(conn, days=14, gate=None):
         "on_campus": on_campus,
         "daily_table": daily_table,
         "cross_gate": cross_gate,
+        "dwell": dwell,
+        "monthly": monthly[::-1],
+        "yearly": yearly,
     }

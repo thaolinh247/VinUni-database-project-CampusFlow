@@ -25,6 +25,17 @@ window.CFCharts = (function () {
     return numFmt.format(value);
   }
 
+  // Long codes such as EXIT_WITHOUT_SESSION go on several lines, broken after "_".
+  function wrapLabel(text) {
+    const lines = [""];
+    String(text).split(/(?<=_)/).forEach((part) => {
+      const last = lines.length - 1;
+      if (lines[last] && (lines[last] + part).length > 14) lines.push(part);
+      else lines[last] += part;
+    });
+    return lines;
+  }
+
   function hasNonZero(values) {
     return Array.isArray(values) && values.some((v) => Number(v) > 0);
   }
@@ -122,7 +133,13 @@ window.CFCharts = (function () {
           y: {
             stacked: stacked,
             grid: { display: false },
-            ticks: { color: PALETTE.tick, autoSkip: false },
+            ticks: {
+              color: PALETTE.tick,
+              autoSkip: false,
+              callback: function (value) {
+                return wrapLabel(this.getLabelForValue(value));
+              },
+            },
             border: { display: false },
           },
         }

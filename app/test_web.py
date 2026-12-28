@@ -14,6 +14,7 @@ import re
 import secrets
 import sys
 import warnings
+from datetime import timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), 'sql')]
@@ -352,6 +353,34 @@ def _(c):
     lines = r_csv.text.strip().splitlines()
     eq(lines[0], 'date,gate,entries,exits,avg_7d_total', 'csv header')
     eq(len(lines), 8, 'csv header + 7 days')
+
+
+@test('D2 7-day average counts the days before the window; months, years and deliveries match the tables')
+def _(c):
+    ex(c, 'SET TIMESTAMP = DEFAULT')                       # real clock, like the web app
+    today = q1(c, 'SELECT CURDATE()')
+    old = connect(f'{today - timedelta(days=8)} 10:00:00')               # outside a 7-day window, inside its first average
+    r = registered(old)
+    check('ACCEPTED' in entry(old, MAIN_IN, r.plate, card=r.card), 'entry 8 days ago')
+    data = web.analytics.get_analyst_dashboard(c, 7)
+    eq(len(data['daily_table']), 7, 'days shown')
+    for row in data['daily_table']:
+        n = sum(q1(c, f"SELECT COUNT(*) FROM parking_sessions WHERE {col} >= %s - INTERVAL 6 DAY "
+                      f"AND {col} < %s + INTERVAL 1 DAY", (row['day'], row['day']))
+                for col in ('entry_time', 'exit_time'))
+        eq(row['avg_7d'], round(n / 7, 1), f"average of {row['day']}")
+    check(data['daily_table'][-1]['avg_7d'] > 0, 'the entry before the window is in the first average')
+
+    entries, exits = q1(c, 'SELECT COUNT(*) FROM parking_sessions'), q1(c, 'SELECT COUNT(exit_time) FROM parking_sessions')
+    deliveries = q1(c, "SELECT COUNT(*) FROM v_an_sessions WHERE person_type = 'DELIVERY'")
+    for table in ('monthly', 'yearly'):
+        eq((sum(r['entries'] for r in data[table]), sum(r['exits'] for r in data[table])), (entries, exits), table)
+    eq(sum(r['deliveries'] for r in data['monthly']), deliveries, 'deliveries')
+    by_gate = [web.analytics.get_analyst_dashboard(c, 7, g)['monthly'] for g in data['gates']]
+    eq(sum(r['entries'] + r['exits'] for m in by_gate for r in m), entries + exits, 'gates add up to the total')
+    page = browser(account(c, 'ANALYST')[0]).get('/analyst').text
+    for token in ('anMonthlyChart', 'anDeliveriesChart', 'Yearly traffic'):
+        check(token in page, f'missing {token} on /analyst')
 
 
 def main():
