@@ -117,12 +117,12 @@
     <div class="cf-card">
       <div class="cf-card-head">
         <div>
-          <h2 class="cf-card-title">Avg dwell time &amp; overstays</h2>
+          <h2 class="cf-card-title">Avg dwell time (minutes)</h2>
           <p class="cf-card-subtitle">Completed visits by person type (FR15)</p>
         </div>
       </div>
       <div class="cf-chart-wrap is-compact">
-        <canvas id="anDwellChart" role="img" aria-label="Horizontal bar chart of average dwell time and overstayed visits by person type"></canvas>
+        <canvas id="anDwellChart" role="img" aria-label="Horizontal bar chart of average dwell time in minutes by person type"></canvas>
       </div>
     </div>
   </div>
@@ -142,8 +142,79 @@
   </div>
 </div>
 
+<!-- Whole history: months and years -->
+<div class="cf-section-label">By month and year &middot; whole history{% if gate %} &middot; {{ gate }}{% endif %}</div>
+<div class="row g-3 mb-3">
+  <div class="col-lg-8">
+    <div class="cf-card">
+      <div class="cf-card-head">
+        <div>
+          <h2 class="cf-card-title">Monthly entries &amp; exits</h2>
+          <p class="cf-card-subtitle">Last 12 months with data; the current month is not complete (FR14)</p>
+        </div>
+      </div>
+      <div class="cf-chart-wrap is-compact">
+        <canvas id="anMonthlyChart" role="img" aria-label="Bar chart of entries and exits per month"></canvas>
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-4">
+    <div class="cf-card">
+      <div class="cf-card-head">
+        <div>
+          <h2 class="cf-card-title">Deliveries per month</h2>
+          <p class="cf-card-subtitle">Entries of delivery vehicles (FR15)</p>
+        </div>
+      </div>
+      <div class="cf-chart-wrap is-compact">
+        <canvas id="anDeliveriesChart" role="img" aria-label="Bar chart of delivery entries per month"></canvas>
+      </div>
+    </div>
+  </div>
+</div>
+<div class="row g-3 mb-4">
+  <div class="col-lg-6">
+    <div class="cf-card">
+      <div class="cf-card-head">
+        <h2 class="cf-card-title">Monthly traffic</h2>
+      </div>
+      <div class="cf-table-scroll">
+        <table class="table table-sm table-hover cf-table">
+          <thead><tr><th>Month</th><th class="cf-num">Entries</th><th class="cf-num">Exits</th><th class="cf-num">Deliveries</th><th class="cf-num">Total change</th></tr></thead>
+          <tbody>
+          {% for r in monthly %}
+            <tr><td>{{ r.month }}</td><td class="cf-num">{{ r.entries }}</td><td class="cf-num">{{ r.exits }}</td><td class="cf-num">{{ r.deliveries }}</td><td class="cf-num">{% if r.change_pct is none %}&mdash;{% else %}{{ '%+.1f'|format(r.change_pct) }}%{% endif %}</td></tr>
+          {% else %}
+            <tr><td colspan="5" class="text-muted text-center py-3">None</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-6">
+    <div class="cf-card">
+      <div class="cf-card-head">
+        <h2 class="cf-card-title">Yearly traffic by vehicle and person type</h2>
+      </div>
+      <div class="cf-table-scroll">
+        <table class="table table-sm table-hover cf-table">
+          <thead><tr><th>Year</th><th>Vehicle</th><th>Person</th><th class="cf-num">Entries</th><th class="cf-num">Exits</th><th class="cf-num">Share of year</th></tr></thead>
+          <tbody>
+          {% for r in yearly %}
+            <tr><td>{{ r.year }}</td><td>{{ r.vehicle_type }}</td><td>{{ r.person_type }}</td><td class="cf-num">{{ r.entries }}</td><td class="cf-num">{{ r.exits }}</td><td class="cf-num">{{ r.share_pct }}%</td></tr>
+          {% else %}
+            <tr><td colspan="6" class="text-muted text-center py-3">None</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- Accessible data tables for verification -->
-<div class="cf-section-label">Data tables</div>
+<div class="cf-section-label">Data tables &middot; last {{ days }} days</div>
 <div class="row g-3 mb-4">
   <div class="col-lg-4">
     <div class="cf-card">
@@ -165,7 +236,7 @@
     </div>
   </div>
 
-  <div class="col-lg-5">
+  <div class="col-lg-4">
     <div class="cf-card">
       <div class="cf-card-head">
         <h2 class="cf-card-title">Daily traffic summary</h2>
@@ -190,7 +261,7 @@
     </div>
   </div>
 
-  <div class="col-lg-3">
+  <div class="col-lg-4">
     <div class="cf-card">
       <div class="cf-card-head">
         <h2 class="cf-card-title">Cross-gate exits</h2>
@@ -201,6 +272,21 @@
           <tbody>
           {% for r in cross_gate %}
             <tr><td>{{ r.entry_gate }}</td><td>{{ r.exit_gate }}</td><td class="cf-num">{{ r.exits }}</td></tr>
+          {% else %}
+            <tr><td colspan="3" class="text-muted text-center py-3">None</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <div class="cf-card-head mt-3">
+        <h2 class="cf-card-title">Dwell time &amp; overstays</h2>
+      </div>
+      <div class="cf-table-scroll">
+        <table class="table table-sm table-hover cf-table">
+          <thead><tr><th>Person</th><th class="cf-num">Avg min</th><th class="cf-num">Overstayed</th></tr></thead>
+          <tbody>
+          {% for r in dwell %}
+            <tr><td>{{ r.person_type }}</td><td class="cf-num">{{ r.avg_minutes }}</td><td class="cf-num">{{ r.overstayed }}</td></tr>
           {% else %}
             <tr><td colspan="3" class="text-muted text-center py-3">None</td></tr>
           {% endfor %}
@@ -244,11 +330,8 @@
   CFCharts.bar(
     "anDwellChart",
     DATA.dwell.labels,
-    [
-      { label: "Avg min", data: DATA.dwell.avg_minutes, backgroundColor: P.secondary },
-      { label: "Overstayed", data: DATA.dwell.overstayed, backgroundColor: P.danger },
-    ],
-    { horizontal: true, emptyText: "No completed visits in this window." }
+    [{ label: "Average", data: DATA.dwell.avg_minutes, backgroundColor: P.secondary }],
+    { horizontal: true, showLegend: false, unit: "min", emptyText: "No completed visits in this window." }
   );
 
   CFCharts.bar(
@@ -256,6 +339,23 @@
     DATA.rejects.labels,
     [{ label: "Rejected", data: DATA.rejects.values, backgroundColor: P.danger }],
     { horizontal: true, showLegend: false, emptyText: "No rejected requests in this window." }
+  );
+
+  CFCharts.bar(
+    "anMonthlyChart",
+    DATA.monthly.labels,
+    [
+      { label: "Entries", data: DATA.monthly.entries, backgroundColor: P.primary },
+      { label: "Exits", data: DATA.monthly.exits, backgroundColor: P.secondary },
+    ],
+    { emptyText: "No traffic recorded yet." }
+  );
+
+  CFCharts.bar(
+    "anDeliveriesChart",
+    DATA.deliveries.labels,
+    [{ label: "Deliveries", data: DATA.deliveries.values, backgroundColor: P.primary }],
+    { showLegend: false, emptyText: "No deliveries recorded yet." }
   );
 })();
 </script>
