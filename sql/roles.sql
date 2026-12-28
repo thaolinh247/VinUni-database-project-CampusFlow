@@ -91,7 +91,7 @@ GRANT SELECT ON campusflow.v_an_events           TO r_admin;
 GRANT SELECT ON campusflow.v_an_alerts           TO r_admin;
 
 -- write: reference data. UPDATE only on the columns that may change; everything else
--- (a card's holder, a lane's gate / direction, person type names, account role ...) is locked.
+-- (a card's holder, a lane's gate, person type names, account role ...) is locked.
 GRANT INSERT ON campusflow.persons TO r_admin;
 GRANT UPDATE (person_type_id, full_name, email, phone_enc, status) ON campusflow.persons TO r_admin;
 GRANT INSERT ON campusflow.app_users TO r_admin;
@@ -101,7 +101,7 @@ GRANT UPDATE (status) ON campusflow.cards TO r_admin;
 GRANT INSERT ON campusflow.gates TO r_admin;
 GRANT UPDATE (gate_name, status) ON campusflow.gates TO r_admin;
 GRANT INSERT ON campusflow.gate_lanes TO r_admin;
-GRANT UPDATE (lane_name, status) ON campusflow.gate_lanes TO r_admin;
+GRANT UPDATE (lane_name, direction, status) ON campusflow.gate_lanes TO r_admin;
 GRANT INSERT, DELETE ON campusflow.access_policies TO r_admin;
 GRANT UPDATE (person_type_id, vehicle_type_id, gate_id, time_from, time_to, action, priority,
               max_dwell_minutes, status) ON campusflow.access_policies TO r_admin;

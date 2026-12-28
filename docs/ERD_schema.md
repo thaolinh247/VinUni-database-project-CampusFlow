@@ -32,7 +32,7 @@ Diagrams: `docs/erd/campusflow_physical_erd.png` (physical ERD), `docs/erd/campu
   - CHECK: (expires_at > created_at); ((used_at is null) or (revoked_at is null))
 - **gates**(_gate_id_ smallint, gate_name varchar(50), status enum('ACTIVE','INACTIVE'))
   - UNIQUE: (gate_name)
-- **gate_lanes**(_lane_id_ smallint, gate_id smallint, lane_name varchar(50), direction enum('IN','OUT'), status enum('ACTIVE','INACTIVE'))
+- **gate_lanes**(_lane_id_ smallint, gate_id smallint, lane_name varchar(50), direction enum('IN','OUT'), status enum('ACTIVE','INACTIVE')) — lane_id / gate_id are immutable; direction changes are audited
   - UNIQUE: (gate_id,lane_name)
   - FK: (gate_id) → gates(gate_id)
 - **access_policies**(_policy_id_ smallint, person_type_id tinyint NULL, vehicle_type_id tinyint NULL, gate_id smallint NULL, time_from time NULL, time_to time NULL, action enum('ALLOW','DENY'), priority smallint, max_dwell_minutes int NULL, status enum('ACTIVE','INACTIVE'))
@@ -188,7 +188,7 @@ Implementation rules:
   | Blacklist | checked, by plate across all vehicle rows (see below) | not checked |
 
 - guest_passes.issued_by and gate_events.guard_user_id are GUARD accounts.
-- entry_lane direction = IN, exit_lane direction = OUT; gate and lane must be ACTIVE.
+- entry_lane direction = IN, exit_lane direction = OUT; gate and lane must be ACTIVE. Historical event reports resolve configured lane direction from append-only lane audit history; sessions keep their original lane references.
 - Blacklist scope: it bans VEHICLES, identified by plate, for a period (valid_until NULL = permanent). Only ADMIN adds or lifts a ban (audited). Applies to every vehicle, unregistered ones included. Blocks ENTRY only: a vehicle already on campus may leave. A banned vehicle cannot get a guard override, a guest pass (issue procedure refuses) or an ownership transfer. Banning individual drivers is out of scope: drivers using an access code or a guest pass are not identified; registered people are restricted through person status, cards and permits.
 - Blacklist check on entry looks at every vehicle row with the same `plate_hmac`, RETIRED rows included, so a ban follows the plate even if a sale bypassed `sp_transfer_vehicle`.
 - An accepted event must match its session: the entry event's lane and credential equal the session's entry lane and entry card / code; the exit event's lane equals exit_lane_id. Both written in the same transaction (DB guarantees at most one accepted IN / OUT per session).
@@ -203,7 +203,7 @@ Implementation rules:
 - gate_events / audit_logs append-only (triggers).
 - Security triggers (triggers.sql), added Dec 22:
   - persons are never VISITOR / DELIVERY (those are guest-pass types only);
-  - a card keeps its holder, UID and issue time; a lane keeps its gate and direction; an account keeps its person, role and username; person type names never change (procedures compare them with 'VISITOR' / 'DELIVERY');
+  - a card keeps its holder, UID and issue time; a lane keeps its gate while its direction may change; an account keeps its person, role and username; person type names never change (procedures compare them with 'VISITOR' / 'DELIVERY');
   - a ban can only be shortened, never to a time already past, and deleted only before it starts; admins lift bans only through `sp_lift_blacklist`, which deletes a ban that has not started (including one created in the same second) and ends one in force at now;
   - system actor: `persons.person_id = 0` / `app_users.user_id = 0` (INACTIVE, cannot log in, locked) is `audit_logs.changed_by` for changes made outside the app (root maintenance, scheduled events);
   - every change to persons, app_users, cards, gates, gate_lanes, access_policies, blacklist, vehicle_types and person_types writes one `audit_logs` row; the actor is `@app_user_id`, which must be an active ADMIN; application accounts that do not set it are refused. `permits` and `vehicles` change only through procedures, which write their own audit rows.

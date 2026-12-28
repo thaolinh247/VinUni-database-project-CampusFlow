@@ -292,13 +292,14 @@ def _(c):
     ex(c, "UPDATE cards SET status = 'REVOKED' WHERE card_id = %s", (r.card_id,))
 
 
-@test('D5 gate_lanes keep gate and direction; name and status may change')
+@test('D5 gate_lanes keep gate; direction, name and status may change')
 def _(c):
     gid = new_gate(c)
     lid = ex(c, "INSERT INTO gate_lanes (gate_id, lane_name, direction) VALUES (%s, 'IN-1', 'IN')", (gid,))
-    check('cannot change' in refused(c, "UPDATE gate_lanes SET direction = 'OUT' WHERE lane_id = %s", (lid,)), 'direction')
     check('cannot change' in refused(c, "UPDATE gate_lanes SET gate_id = 1 WHERE lane_id = %s", (lid,)), 'gate')
-    ex(c, "UPDATE gate_lanes SET lane_name = 'IN-A', status = 'INACTIVE' WHERE lane_id = %s", (lid,))
+    ex(c, "UPDATE gate_lanes SET direction = 'OUT', lane_name = 'OUT-A', status = 'INACTIVE' WHERE lane_id = %s", (lid,))
+    eq(q(c, "SELECT direction, lane_name, status FROM gate_lanes WHERE lane_id = %s", (lid,)),
+       [('OUT', 'OUT-A', 'INACTIVE')], 'editable lane fields')
 
 
 @test('D6 person type names cannot change (VISITOR -> GUEST would break guest passes)')

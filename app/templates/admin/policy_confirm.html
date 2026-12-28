@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block content %}
+<h4 class="mb-3">{% if action == 'delete' %}Delete{% else %}Deactivate{% endif %} policy #{{ policy.policy_id }}</h4>
+<div class="card mb-3"><div class="card-body"><dl class="row mb-0">
+<dt class="col-sm-3">Person type</dt><dd class="col-sm-9">{{ policy.person_type_name or 'Any' }}</dd><dt class="col-sm-3">Vehicle type</dt><dd class="col-sm-9">{{ policy.vehicle_type_name or 'Any' }}</dd><dt class="col-sm-3">Gate</dt><dd class="col-sm-9">{{ policy.gate_name or 'Global' }}</dd><dt class="col-sm-3">Time</dt><dd class="col-sm-9">{% if policy.time_from %}{{ policy.time_from }}-{{ policy.time_to }}{% else %}All day{% endif %}</dd><dt class="col-sm-3">Rule</dt><dd class="col-sm-9">{{ policy.action }}, priority {{ policy.priority }}, max dwell {{ policy.max_dwell_minutes if policy.max_dwell_minutes is not none else 'none' }}, {{ policy.status }}</dd></dl></div></div>
+{% if action == 'delete' and policy.is_used %}<div class="alert alert-warning" role="alert">This policy has parking session history and cannot be deleted. Its historical references must remain intact.</div><a class="btn btn-outline-secondary" href="{{ url_for('admin_policies') }}">Back</a>
+{% else %}<div class="alert {% if action == 'delete' %}alert-danger{% else %}alert-warning{% endif %}" role="alert">{% if action == 'delete' %}This permanently deletes an unused policy. Database foreign keys remain enforced.{% else %}This changes only status to INACTIVE. Rule fields and historical session references remain unchanged.{% endif %}</div>
+<form method="post"><input type="hidden" name="confirmed" value="yes"><button class="btn {% if action == 'delete' %}btn-danger{% else %}btn-warning{% endif %}">Confirm</button><a class="btn btn-outline-secondary" href="{{ url_for('admin_policies') }}">Cancel</a></form>{% endif %}
+{% endblock %}

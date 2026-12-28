@@ -10,11 +10,13 @@
 <nav class="navbar navbar-dark bg-dark mb-4">
   <div class="container">
     <span class="navbar-brand">CampusFlow</span>
-    <div class="d-flex gap-2 align-items-center">
+    <div class="d-flex flex-wrap gap-2 align-items-center">
       {% if session.get('role') == 'ADMIN' %}
         <a class="btn btn-outline-light btn-sm" href="{{ url_for('admin_persons') }}">People</a>
         <a class="btn btn-outline-light btn-sm" href="{{ url_for('admin_vehicles') }}">Vehicles</a>
         <a class="btn btn-outline-light btn-sm" href="{{ url_for('admin_permits') }}">Permits</a>
+        <a class="btn btn-outline-light btn-sm" href="{{ url_for('admin_gates') }}">Gates &amp; lanes</a>
+        <a class="btn btn-outline-light btn-sm" href="{{ url_for('admin_policies') }}">Policies</a>
         <a class="btn btn-outline-light btn-sm" href="{{ url_for('admin_home') }}">Overview</a>
         <a class="btn btn-outline-light btn-sm" href="{{ url_for('admin_blacklist') }}">Blacklist</a>
       {% elif session.get('role') == 'GUARD' %}

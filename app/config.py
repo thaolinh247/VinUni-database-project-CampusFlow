@@ -54,14 +54,14 @@ def connection_kwargs():
     """host/port or unix_socket for mysql.connector, following the rules above."""
     load_dotenv()
     if os.environ.get('CF_DB_HOST'):
-        return dict(host=os.environ['CF_DB_HOST'], port=int(os.environ.get('CF_DB_PORT') or 3306))
+        return dict(host=os.environ['CF_DB_HOST'], port=int(os.environ.get('CF_DB_PORT') or 3307))
     sock = os.environ.get('CF_DB_SOCKET')
     if sock:
         return dict(unix_socket=sock)
     for candidate in SOCKET_CANDIDATES:
         if os.path.exists(candidate):
             return dict(unix_socket=candidate)
-    return dict(host='127.0.0.1', port=int(os.environ.get('CF_DB_PORT') or 3306))
+    return dict(host='127.0.0.1', port=int(os.environ.get('CF_DB_PORT') or 3307))
 
 
 DATABASE = 'campusflow'

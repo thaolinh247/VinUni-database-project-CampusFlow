@@ -174,6 +174,226 @@ def _(c):
     eq(order(sort='owner', vehicle_type_id=MOTORCYCLE), '', 'filter kept')
 
 
+
+@test('P1 policy creation, validation, immutability, and deletion safeguards')
+def _(c):
+    username, _person_id = account(c, 'ADMIN')
+    admin_id = q1(c, "SELECT user_id FROM app_users WHERE username = %s", (username,))
+    b = browser(username)
+    page = b.get('/admin/policies')
+    eq(page.status_code, 200, 'admin policy list')
+    check('Policy Management' in page.text and 'Create policy' in page.text, 'navigation/list')
+    form = {'person_type_id': '', 'vehicle_type_id': '', 'gate_id': '', 'time_from': '', 'time_to': '',
+            'action': 'ALLOW', 'priority': '27', 'max_dwell_minutes': '', 'status': 'ACTIVE'}
+    bad = b.post('/admin/policies/new', data={**form, 'time_from': '08:00'}, follow_redirects=True)
+    check('Enter both time bounds' in bad.text, 'unpaired time window')
+    bad = b.post('/admin/policies/new', data={**form, 'action': 'DENY', 'max_dwell_minutes': '20'},
+                 follow_redirects=True)
+    check('only valid for ALLOW' in bad.text, 'dwell/action validation')
+    bad = b.post('/admin/policies/new', data={**form, 'person_type_id': '255'}, follow_redirects=True)
+    check('Related record not found' in bad.text, 'safe foreign-key message')
+
+    created = b.post('/admin/policies/new', data=form, follow_redirects=True)
+    match = re.search(r'Policy (\d+) created', created.text)
+    check(match is not None, 'policy creation')
+    policy_id = int(match.group(1))
+    eq(q(c, "SELECT action, priority, status FROM access_policies WHERE policy_id = %s", (policy_id,)),
+       [('ALLOW', 27, 'ACTIVE')], 'created values')
+    eq(q(c, "SELECT changed_by, action FROM audit_logs WHERE table_name = 'access_policies' AND record_id = %s",
+         (policy_id,)), [(admin_id, 'INSERT')], 'creation audit actor')
+    eq(b.get(f'/admin/policies/{policy_id}/edit').status_code, 404, 'no rule edit route')
+    check('permanently deletes an unused policy' in b.get(f'/admin/policies/{policy_id}/delete').text,
+          'delete confirmation')
+    deleted = b.post(f'/admin/policies/{policy_id}/delete', data={'confirmed': 'yes'}, follow_redirects=True)
+    check(f'Policy {policy_id} deleted' in deleted.text, 'unused policy deleted')
+
+    vehicle = registered(c)
+    used_form = {**form, 'person_type_id': str(STUDENT), 'vehicle_type_id': str(MOTORCYCLE),
+                 'priority': '65000', 'max_dwell_minutes': '90'}
+    used_page = b.post('/admin/policies/new', data=used_form, follow_redirects=True)
+    used_match = re.search(r'Policy (\d+) created', used_page.text)
+    check(used_match is not None, 'used policy setup')
+    used_id = int(used_match.group(1))
+    result, _reason, _session = entry(c, MAIN_IN, vehicle.plate, card=vehicle.card)
+    eq(result, 'ACCEPTED', 'entry using the policy')
+    c.commit()
+    eq(q1(c, "SELECT policy_id FROM parking_sessions WHERE vehicle_id = %s", (vehicle.vehicle,)),
+       used_id, 'session references policy')
+    blocked = b.get(f'/admin/policies/{used_id}/delete')
+    check('cannot be deleted' in blocked.text, 'used policy confirmation')
+    denied = b.post(f'/admin/policies/{used_id}/delete', data={'confirmed': 'yes'}, follow_redirects=True)
+    check('has session history and cannot be deleted' in denied.text, 'backend blocks used deletion')
+    eq(q(c, "SELECT action, priority, max_dwell_minutes FROM access_policies WHERE policy_id = %s",
+         (used_id,)), [('ALLOW', 65000, 90)], 'used policy rule unchanged')
+    confirm = b.get(f'/admin/policies/{used_id}/deactivate')
+    check('Deactivate policy' in confirm.text, 'deactivation confirmation')
+    done = b.post(f'/admin/policies/{used_id}/deactivate', data={'confirmed': 'yes'}, follow_redirects=True)
+    check(f'Policy {used_id} deactivated' in done.text, 'deactivation')
+    eq(q(c, "SELECT action, priority, max_dwell_minutes, status FROM access_policies WHERE policy_id = %s",
+         (used_id,)), [('ALLOW', 65000, 90, 'INACTIVE')], 'status only changed')
+    eq(q(c, "SELECT changed_by, action FROM audit_logs WHERE table_name = 'access_policies' AND record_id = %s "
+             "ORDER BY audit_id", (used_id,)),
+       [(admin_id, 'INSERT'), (admin_id, 'UPDATE')], 'audit actor on create and deactivation')
+
+
+@test('P2 effective gate, filters, and policy sort orders')
+def _(c):
+    b = browser(account(c, 'ADMIN')[0])
+    gate_id = q1(c, "SELECT gate_id FROM gate_lanes WHERE lane_id = %s", (MAIN_IN,))
+    base = {'person_type_id': str(STUDENT), 'vehicle_type_id': str(CAR), 'action': 'ALLOW',
+            'max_dwell_minutes': '', 'time_from': '', 'time_to': ''}
+    global_page = b.post('/admin/policies/new',
+                         data={**base, 'gate_id': '', 'priority': '11', 'status': 'INACTIVE'},
+                         follow_redirects=True)
+    direct_page = b.post('/admin/policies/new',
+                         data={**base, 'gate_id': str(gate_id), 'priority': '22', 'status': 'ACTIVE'},
+                         follow_redirects=True)
+    other_gate_id = q1(c, "SELECT gate_id FROM gates WHERE gate_id <> %s ORDER BY gate_id LIMIT 1", (gate_id,))
+    check(other_gate_id is not None, 'second gate fixture')
+    other_page = b.post('/admin/policies/new',
+                        data={**base, 'gate_id': str(other_gate_id), 'priority': '33', 'status': 'ACTIVE'},
+                        follow_redirects=True)
+    deny_page = b.post('/admin/policies/new',
+                       data={**base, 'gate_id': '', 'action': 'DENY', 'priority': '44', 'status': 'INACTIVE'},
+                       follow_redirects=True)
+    gm = re.search(r'Policy (\d+) created', global_page.text)
+    dm = re.search(r'Policy (\d+) created', direct_page.text)
+    om = re.search(r'Policy (\d+) created', other_page.text)
+    xm = re.search(r'Policy (\d+) created', deny_page.text)
+    check(gm and dm and om and xm, 'policies created')
+    global_id, direct_id, other_id, deny_id = (int(x.group(1)) for x in (gm, dm, om, xm))
+
+    def ids(**query):
+        response = b.get('/admin/policies', query_string=query)
+        eq(response.status_code, 200, str(query))
+        return [int(value) for value in re.findall(r'data-policy-id="(\d+)"', response.text)]
+
+    effective = ids(gate_id=gate_id, person_type_id=STUDENT, vehicle_type_id=CAR, action='ALLOW')
+    check(global_id in effective and direct_id in effective, 'gate includes direct and global policies')
+    eq(ids(policy_id=global_id), [global_id], 'policy ID search')
+    filtered = ids(gate_id=gate_id, person_type_id=STUDENT, vehicle_type_id=CAR,
+                   action='ALLOW', status='INACTIVE')
+    check(global_id in filtered and direct_id not in filtered, 'filters compose')
+    denied = ids(person_type_id=STUDENT, vehicle_type_id=CAR, action='DENY', status='INACTIVE')
+    check(deny_id in denied and global_id not in denied, 'action filter')
+    priority_order = ids(gate_id=gate_id, person_type_id=STUDENT, vehicle_type_id=CAR,
+                         action='ALLOW', sort='priority')
+    check(priority_order.index(direct_id) < priority_order.index(global_id), 'priority descending')
+    gate_order = ids(person_type_id=STUDENT, vehicle_type_id=CAR, action='ALLOW', sort='gate')
+    check(gate_order.index(global_id) < gate_order.index(direct_id), 'global gate first')
+    gate_names = dict(q(c, "SELECT gate_id, gate_name FROM gates WHERE gate_id IN (%s, %s)",
+                        (gate_id, other_gate_id)))
+    first, second = (direct_id, other_id) if gate_names[gate_id] < gate_names[other_gate_id] else (other_id, direct_id)
+    check(gate_order.index(first) < gate_order.index(second), 'gate names alphabetical')
+    id_order = ids(gate_id=gate_id, person_type_id=STUDENT, vehicle_type_id=CAR,
+                   action='ALLOW', sort='id')
+    check(id_order.index(global_id) < id_order.index(direct_id), 'policy ID ascending')
+    for policy_id in (global_id, direct_id, other_id, deny_id):
+        b.post(f'/admin/policies/{policy_id}/delete', data={'confirmed': 'yes'})
+
+
+@test('G1 Admin gate creation, lane management, history, and audit attribution')
+def _(c):
+    username, _person_id = account(c, 'ADMIN')
+    admin_id = q1(c, "SELECT user_id FROM app_users WHERE username = %s", (username,))
+    b = browser(username)
+    page = b.get('/admin/gates')
+    eq(page.status_code, 200, 'gate management page')
+    check('Gate and Lane Management' in page.text, 'gate navigation/page')
+
+    created = b.post('/admin/gates', data={'gate_name': uid('Gate')}, follow_redirects=True)
+    match = re.search(r'Gate (\d+) created with IN and OUT lanes', created.text)
+    check(match is not None, 'gate created with defaults')
+    gate_id = int(match.group(1))
+    lanes = q(c, "SELECT lane_id, lane_name, direction, status FROM gate_lanes "
+                 "WHERE gate_id = %s ORDER BY direction", (gate_id,))
+    eq([(r[1], r[2], r[3]) for r in lanes], [('IN', 'IN', 'ACTIVE'), ('OUT', 'OUT', 'ACTIVE')],
+       'exactly two active default lanes')
+    in_lane, out_lane = next(r[0] for r in lanes if r[2] == 'IN'), next(r[0] for r in lanes if r[2] == 'OUT')
+    eq(q(c, "SELECT changed_by, action FROM audit_logs WHERE table_name = 'gates' AND record_id = %s",
+         (gate_id,)), [(admin_id, 'INSERT')], 'gate actor audit')
+    eq(q(c, "SELECT changed_by, action FROM audit_logs WHERE table_name = 'gate_lanes' "
+             "AND record_id IN (%s, %s) ORDER BY record_id", (in_lane, out_lane)),
+       [(admin_id, 'INSERT'), (admin_id, 'INSERT')], 'default lane actor audit')
+
+    invalid = b.post(f'/admin/gates/{gate_id}/lanes',
+                     data={'lane_name': 'service', 'direction': 'SIDE'}, follow_redirects=True)
+    check('Choose IN or OUT' in invalid.text, 'direction validation')
+    added = b.post(f'/admin/gates/{gate_id}/lanes',
+                   data={'lane_name': 'Service lane', 'direction': 'IN'}, follow_redirects=True)
+    check('Lane added' in added.text, 'additional lane')
+    extra_id = q1(c, "SELECT lane_id FROM gate_lanes WHERE gate_id = %s AND lane_name = 'Service lane'",
+                  (gate_id,))
+    renamed = b.post(f'/admin/gates/{gate_id}/lanes/{extra_id}/rename',
+                     data={'lane_name': 'Service A'}, follow_redirects=True)
+    check('renamed' in renamed.text, 'lane rename')
+    eq(q1(c, "SELECT lane_name FROM gate_lanes WHERE lane_id = %s", (extra_id,)), 'Service A', 'renamed value')
+
+    vehicle = registered(c)
+    result, _reason, _session = entry(c, in_lane, vehicle.plate, card=vehicle.card)
+    eq(result, 'ACCEPTED', 'entry via created IN lane')
+    session_id = q1(c, "SELECT session_id FROM parking_sessions WHERE vehicle_id = %s", (vehicle.vehicle,))
+    event_id = q1(c, "SELECT MAX(event_id) FROM gate_events WHERE vehicle_id = %s", (vehicle.vehicle,))
+    before = q1(c, "SELECT entry_lane_id, entry_time FROM parking_sessions WHERE session_id = %s", (session_id,))
+
+    for direction in ('OUT', 'IN'):
+        changed = b.post(f'/admin/gates/{gate_id}/lanes/{in_lane}/direction',
+                         data={'direction': direction}, follow_redirects=True)
+        check(f'direction changed' in changed.text, f'direction changed to {direction}')
+    eq(q1(c, "SELECT entry_lane_id, entry_time FROM parking_sessions WHERE session_id = %s", (session_id,)),
+       before, 'historical session unchanged')
+    eq(q1(c, "SELECT lane_direction FROM v_an_events WHERE event_id = %s", (event_id,)), 'IN',
+       'event report uses direction snapshot')
+    audit = q(c, "SELECT changed_by, JSON_UNQUOTE(JSON_EXTRACT(old_value, '$.direction')), "
+                 "JSON_UNQUOTE(JSON_EXTRACT(new_value, '$.direction')), changed_at IS NOT NULL "
+                 "FROM audit_logs WHERE table_name = 'gate_lanes' AND record_id = %s AND action = 'UPDATE' "
+                 "ORDER BY audit_id", (in_lane,))
+    eq(audit, [(admin_id, 'IN', 'OUT', 1), (admin_id, 'OUT', 'IN', 1)], 'direction audit snapshots')
+
+
+@test('G2 OUT lane deactivation reports occupancy, requires confirmation, and protects last exit')
+def _(c):
+    username, _person_id = account(c, 'ADMIN')
+    b = browser(username)
+    baseline_out = q(c, "SELECT lane_id, status FROM gate_lanes WHERE direction = 'OUT'")
+    existing_inside = q1(c, "SELECT COUNT(DISTINCT vehicle_id) FROM parking_sessions WHERE open_flag = 1")
+    gate_ids = []
+    try:
+        ex(c, "UPDATE gate_lanes SET status = 'INACTIVE' WHERE direction = 'OUT'")
+        for name in (uid('Exit A'), uid('Exit B')):
+            r = b.post('/admin/gates', data={'gate_name': name}, follow_redirects=True)
+            match = re.search(r'Gate (\d+) created with IN and OUT lanes', r.text)
+            check(match is not None, 'test gate created')
+            gate_ids.append(int(match.group(1)))
+        gate_a, gate_b = gate_ids
+        lane_a = q1(c, "SELECT lane_id FROM gate_lanes WHERE gate_id = %s AND direction = 'OUT'", (gate_a,))
+        lane_b = q1(c, "SELECT lane_id FROM gate_lanes WHERE gate_id = %s AND direction = 'OUT'", (gate_b,))
+        lane_a_in = q1(c, "SELECT lane_id FROM gate_lanes WHERE gate_id = %s AND direction = 'IN'", (gate_a,))
+        vehicle = registered(c)
+        result, _reason, _session = entry(c, lane_a_in, vehicle.plate, card=vehicle.card)
+        eq(result, 'ACCEPTED', 'vehicle inside for OUT-lane checks')
+
+        confirm = b.get(f'/admin/gates/{gate_b}/lanes/{lane_b}/deactivate')
+        check(f'{existing_inside + 1} vehicle(s) inside campus' in confirm.text
+              and 'Another Gate has an active OUT lane' in confirm.text,
+              'occupancy and alternate exit warning')
+        b.post(f'/admin/gates/{gate_b}/lanes/{lane_b}/deactivate', data={}, follow_redirects=True)
+        eq(q1(c, "SELECT status FROM gate_lanes WHERE lane_id = %s", (lane_b,)), 'ACTIVE',
+           'confirmation required')
+        done = b.post(f'/admin/gates/{gate_b}/lanes/{lane_b}/deactivate',
+                      data={'confirmed': 'yes'}, follow_redirects=True)
+        check(f'Lane {lane_b} deactivated' in done.text, 'confirmed deactivation allowed')
+        blocked = b.get(f'/admin/gates/{gate_a}/lanes/{lane_a}/deactivate', follow_redirects=True)
+        check('no other Gate has an active OUT lane' in blocked.text, 'last active OUT lane protected')
+        eq(q1(c, "SELECT status FROM gate_lanes WHERE lane_id = %s", (lane_a,)), 'ACTIVE',
+           'blocked lane remains active')
+    finally:
+        for gate_id in gate_ids:
+            ex(c, "UPDATE gate_lanes SET status = 'INACTIVE' WHERE gate_id = %s", (gate_id,))
+        for lane_id, status in baseline_out:
+            ex(c, "UPDATE gate_lanes SET status = %s WHERE lane_id = %s", (status, lane_id))
+
+
 @test('O1 owner gets a code as a QR image, shown once; the token in it opens the gate; a cancelled code does not')
 def _(c):
     adm, plate = admin(c), new_plate()
