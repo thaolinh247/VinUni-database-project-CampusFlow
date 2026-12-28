@@ -1,3 +1,5 @@
+import csv
+import io
 import os
 import re
 from datetime import datetime, timedelta
@@ -8,13 +10,14 @@ from uuid import UUID, uuid4
 import bcrypt
 import segno
 from dotenv import load_dotenv
-from flask import Flask, abort, render_template, request, session, redirect, url_for, flash
+from flask import Flask, Response, abort, render_template, request, session, redirect, url_for, flash
 from mysql.connector import Error as MySQLError
 
 load_dotenv()          # load .env into os.environ before reading it
 import crypto
 KEYS = crypto.load_keys()
 import db              # run from the project root: python app/web.py
+import analytics
 
 DUMMY_HASH = bcrypt.hashpw(b"dummy", bcrypt.gensalt())
 EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
@@ -126,29 +129,8 @@ def dashboard():
 @login_required("ADMIN")
 def admin_home():
     with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
-        cur = conn.cursor(dictionary=True)
-        cur.execute("SELECT vehicle_type, COUNT(*) AS n FROM v_an_sessions "
-                    "WHERE exit_time IS NULL GROUP BY vehicle_type ORDER BY vehicle_type")
-        on_campus = cur.fetchall()
-        cur.execute("SELECT DATE(entry_time) AS day, COUNT(*) AS n FROM v_an_sessions "
-                    "WHERE entry_time >= CURDATE() - INTERVAL 13 DAY "
-                    "GROUP BY DATE(entry_time) ORDER BY day")
-        per_day = cur.fetchall()
-        cur.execute("SELECT alert_type, COUNT(*) AS n FROM v_an_alerts "
-                    "GROUP BY alert_type ORDER BY alert_type")
-        alerts = cur.fetchall()
-        cur.close()
-
-    # Chart.js needs numbers and strings, not dates or Decimals: convert before sending.
-    chart = {
-        "campus": {"labels": [r["vehicle_type"] for r in on_campus],
-                   "values": [int(r["n"]) for r in on_campus]},
-        "days":   {"labels": [str(r["day"]) for r in per_day],
-                   "values": [int(r["n"]) for r in per_day]},
-        "alerts": {"labels": [r["alert_type"] for r in alerts],
-                   "values": [int(r["n"]) for r in alerts]},
-    }
-    return render_template("admin/dashboard.html", chart=chart)
+        data = analytics.get_admin_dashboard(conn)
+    return render_template("admin/dashboard.html", **data)
 
 
 OWNER_COLS = ["vehicle_id", "plate_masked", "vehicle_type", "permit_id",
@@ -629,17 +611,34 @@ def guard_resolve(aid):
 @app.route("/analyst")
 @login_required("ANALYST")
 def analyst_home():
+    days = analytics.normalize_days(request.args.get("range"))
+    gate = request.args.get("gate", "").strip() or None
     with db.request_connection(POOLS["cf_analyst"], session["user_id"]) as conn:
-        cur = conn.cursor(dictionary=True)
-        cur.execute("SELECT vehicle_type, person_type, COUNT(*) AS n FROM v_an_sessions "
-                    "WHERE exit_time IS NULL GROUP BY vehicle_type, person_type")
-        on_campus = cur.fetchall()
-        cur.execute("SELECT DATE(entry_time) AS day, COUNT(*) AS n FROM v_an_sessions "
-                    "WHERE entry_time >= CURDATE() - INTERVAL 13 DAY "
-                    "GROUP BY DATE(entry_time) ORDER BY day")
-        per_day = cur.fetchall()
-        cur.close()
-    return render_template("analyst/home.html", on_campus=on_campus, per_day=per_day)
+        data = analytics.get_analyst_dashboard(conn, days=days, gate=gate)
+    return render_template("analyst/home.html", **data)
+
+
+@app.route("/analyst/export.csv")
+@login_required("ANALYST")
+def analyst_export_csv():
+    days = analytics.normalize_days(request.args.get("range"))
+    gate = request.args.get("gate", "").strip() or None
+    with db.request_connection(POOLS["cf_analyst"], session["user_id"]) as conn:
+        data = analytics.get_analyst_dashboard(conn, days=days, gate=gate)
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["date", "gate", "entries", "exits", "avg_7d_total"])
+    gate_label = data["gate"] or "ALL"
+    for row in data["daily_table"]:
+        writer.writerow([row["day"], gate_label, row["entries"], row["exits"], row["avg_7d"]])
+
+    filename = f"campusflow_traffic_{data['days']}d.csv"
+    return Response(
+        buf.getvalue(),
+        mimetype="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 @app.route("/owner/codes", methods=["GET", "POST"])
 @login_required("OWNER")
