@@ -15,6 +15,7 @@
 \usepackage{xcolor}
 \usepackage{amsmath}
 \usepackage{longtable}
+\usepackage{multicol}
 \usepackage{calc}
 \usepackage{etoolbox}
 \AtBeginEnvironment{longtable}{\small}
@@ -328,7 +329,7 @@ Table~\ref{tab:keys} gives the candidate keys of each relation, the non-trivial 
 
 \textbf{2NF.} Only two relations have composite candidate keys. In \texttt{app\_\allowbreak{}users}, \texttt{password\_\allowbreak{}hash} and \texttt{is\_\allowbreak{}active} describe one account and depend on both \texttt{person\_\allowbreak{}id} and \texttt{role}: a person holds several accounts, and a role is shared by many people. In \texttt{gate\_\allowbreak{}lanes}, \texttt{direction} and \texttt{status} depend on both \texttt{gate\_\allowbreak{}id} and \texttt{lane\_\allowbreak{}name}: lane names such as ``Lane 1'' repeat across gates, and a gate has several lanes. Elsewhere a partial dependency is impossible, so all 17 relations are in 2NF.
 
-\textbf{3NF and BCNF.} Under the unconditional FDs of Table~\ref{tab:keys}, fifteen relations are in BCNF. This does not mean that they are free of redundancy: \texttt{parking\_\allowbreak{}sessions}, \texttt{gate\_\allowbreak{}events} and \texttt{alerts} repeat values within the subsets of Table~\ref{tab:cond}. Two relations are in 2NF but not in 3NF, because a non-key attribute determines others. In \texttt{vehicles}, a sale copies the encrypted plate, the masked plate and the vehicle type from the retired row to the new one, so all rows of one plate agree on them. This holds only because a sale copies the ciphertext; re-encryption must update all rows of a plate together. A separate relation for plates, with key \texttt{plate\_\allowbreak{}hmac}, would remove this repetition, at the cost of one more join and lock at the gate; it was not adopted, because a plate repeats only when a vehicle is sold. In \texttt{access\_\allowbreak{}codes}, the lifetime is fixed at one hour. Both are kept deliberately (Table~\ref{tab:redundant}).
+\textbf{3NF and BCNF.} Under the unconditional FDs of Table~\ref{tab:keys}, fifteen relations are in BCNF. This does not mean that they are free of redundancy: \texttt{parking\_\allowbreak{}sessions}, \texttt{gate\_\allowbreak{}events} and \texttt{alerts} repeat values within the subsets of Table~\ref{tab:cond}. Two relations are in 2NF but not in 3NF, because a non-key attribute determines others. In \texttt{vehicles}, a sale copies the encrypted plate, the masked plate and the vehicle type from the retired row to the new one, so all rows of one plate agree on them. This holds only because a sale copies the ciphertext; re-encryption must update all rows of a plate together. A separate relation for plates, with key \texttt{plate\_\allowbreak{}hmac}, would remove this repetition, at the cost of one more join and lock at the gate; it was not adopted, because a plate repeats only when a vehicle is sold. In \texttt{access\_\allowbreak{}codes}, the lifetime is fixed at one hour. A 3NF design would split \texttt{vehicles} into \texttt{plates}(\underline{plate\_hmac}, plate\_enc, plate\_masked, \textit{vehicle\_type\_id}) and \texttt{vehicles}(\underline{vehicle\_id}, \textit{owner\_person\_id}, \textit{plate\_hmac}, status), and would drop \texttt{expires\_at}; both steps lose no information. Both redundancies are kept deliberately (Table~\ref{tab:redundant}).
 
 \begin{table}[htbp]\centering\small
 \caption{Conditional dependencies on nullable attributes.}\label{tab:cond}
@@ -491,6 +492,64 @@ A retried gate request must have the same effect as the original (FR6). Two colu
 \item \textbf{Same id, different content.} If the fingerprint differs, the procedure returns REJECTED with \texttt{REQUEST\_\allowbreak{}CONFLICT} and no session, and writes nothing, also when the two requests arrive at the same instant. Otherwise vehicle B, reusing the id of vehicle A's accepted request, would receive ACCEPTED without a session. The conflict is not logged, because the id is already taken; the gate must send the request again under a new id.
 \end{enumerate}
 
+\subsection{Views, indexes and partitioning}\label{sec:viewsidx}
+
+\textbf{Views.} Ten views give each reading role only the columns it needs (Table~\ref{tab:views}). They are ordinary views, computed when they are read. Appendix~\ref{sec:viewddl} gives their definitions.
+
+\begin{table}[htbp]\centering\small
+\caption{Views.}\label{tab:views}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.12}}>{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.42}}>{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.46}}@{}}
+\toprule
+\textbf{Reader} & \textbf{View} & \textbf{Content} \\
+\midrule
+Guard & \texttt{v\_guard\_open\_sessions} & Vehicles on campus, with the overstay state \\
+ & \texttt{v\_guard\_recent\_events} & Gate log of the last 24 hours \\
+ & \texttt{v\_guard\_open\_alerts} & Alerts not yet resolved \\
+ & \texttt{v\_guard\_active\_guest\_passes} & Passes that can be used or are in use \\
+ & \texttt{v\_guard\_lanes}, \texttt{v\_guard\_vehicle\_types}, \texttt{v\_guard\_guest\_types} & Lists for the guard's forms \\
+Analyst & \texttt{v\_an\_sessions} & One row per session: types, gates, dwell time, cross-gate and overstay flags \\
+ & \texttt{v\_an\_events} & One row per gate request, accepted or rejected \\
+ & \texttt{v\_an\_alerts} & Alerts and the time taken to resolve them \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Indexes.} Every primary, unique and foreign key has an index. Table~\ref{tab:indexes} lists those that serve the workload directly. The four report indexes are created after the data is loaded, and Section~\ref{sec:testing} measures their effect.
+
+\begin{table}[htbp]\centering\small
+\caption{Indexes chosen for the workload.}\label{tab:indexes}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{(\linewidth - 2\tabcolsep) * \real{0.56}}>{\raggedright\arraybackslash}p{(\linewidth - 2\tabcolsep) * \real{0.44}}@{}}
+\toprule
+\textbf{Index} & \textbf{Purpose} \\
+\midrule
+\texttt{vehicles} (\texttt{plate\_hmac}) & Find a plate at the gate; check bans across retired records \\
+\texttt{cards} (\texttt{card\_uid\_hmac}), \texttt{access\_codes} (\texttt{code\_hmac}), both unique & Find the presented credential \\
+\texttt{gate\_events} (\texttt{request\_id}), unique & Recognise a retry \\
+\texttt{parking\_sessions} (\texttt{vehicle\_id}, \texttt{open\_flag}), unique & Find the open session; enforce I1 \\
+\texttt{parking\_sessions} (\texttt{entry\_time}) & Reports by date of entry \\
+\texttt{parking\_sessions} (\texttt{exit\_time}) & Exits by date; sessions still open \\
+\texttt{parking\_sessions} (\texttt{applied\_person\_type\_id}, \texttt{entry\_time}) & Reports by person type and date \\
+\texttt{gate\_events} (\texttt{event\_time}) & Gate requests by date \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Partitioning.} No table is partitioned. The candidate is \texttt{gate\_events}, by month of \texttt{event\_time}, but MySQL imposes two conditions that conflict with the integrity rules~\cite{mysql-partition}: a partitioned InnoDB table cannot have or be the target of foreign keys, and every unique key must contain the partitioning column. The table would lose its foreign keys, and \texttt{request\_id} alone could no longer be unique, which I5 needs. At 100,000 events the indexes are sufficient. If the log grows much larger, old events could be moved to a partitioned archive table without these constraints.
+
+\subsection{Sample data}\label{sec:sample}
+
+Data is loaded by scripts in four steps, after the schema and in this order; a deployment needs only the first:
+
+\begin{enumerate}
+\tightlist
+\item \textbf{Reference data} (\texttt{seed\_minimal.sql}): five person types, two vehicle types, two gates with one entry and one exit lane each, and three access policies.
+\item \textbf{Demonstration data} (\texttt{seed\_demo.py}): five web accounts covering the four roles, with vehicles, cards, permits and guest passes. Vehicles, permits and passes are created through the stored procedures, so the same rules and audit apply.
+\item \textbf{History for reports} (\texttt{generate\_history.py}): 10,000 or 100,000 gate events over twelve months, on a separate, freshly built database. A fixed random seed makes the history repeatable. The rows are written directly, because the procedures record only the current time; keys, checks and triggers still apply.
+\item \textbf{Concurrent traffic} (\texttt{gate\_simulator.py}): requests sent through the gate procedures by several threads, for testing.
+\end{enumerate}
+
+All names, plates, cards and telephone numbers are invented.
+
 \section{Security Design}\label{sec:security}
 
 MySQL privileges limit what each application account can do, procedures and triggers check who is acting, and the application layer protects sensitive values before they reach the database.
@@ -596,48 +655,9 @@ Encryption & Keys, normalization, digests, tampering, key rotation & 12 \\
 \end{table}
 
 
-\textbf{Rejections for the right reason.} Each invalid write names the MySQL error and the constraint, column or trigger message it must produce, for example error 1062 on \texttt{uq\_\allowbreak{}sessions\_\allowbreak{}one\_\allowbreak{}open} for a second open session. Any other error, such as a misspelled column, fails the check.
+Each invalid write must fail with the expected MySQL error and constraint, so a misspelled column does not count as a rejection. When two gates submit an entry for the same vehicle at the same moment, exactly one session is opened. The gate simulator sends 10,000 random requests from several threads, with retries and races, then checks the invariants of the final state. With 32 concurrent clients on a machine with two virtual CPUs, 99\% of the gate calls were answered within 0.15~s.
 
-\textbf{Representative cases.} When two gates submit an entry for the same vehicle simultaneously, exactly one session is opened and the other request is rejected with a duplicate-entry alert. When an owner exits by card while another driver scans the vehicle's EXIT code at a different gate, exactly one exit is accepted. While one vehicle is held locked, an entry of another vehicle still completes, so no global lock serializes the gates. A policy window from 22:00 to 06:00 is evaluated correctly at 23:59, 00:00, 05:59 and 06:00. In the procedure suite, a deadlock, a lock-wait timeout or any other unexpected database error is a failure; none occurred in the reported runs. The database-level suite deliberately omits the vehicle lock to test the constraints alone. There, two simultaneous entries may end in a deadlock instead of a duplicate-key error, depending on timing; both are accepted, because InnoDB rolls the loser back and exactly one session is opened.
-
-\textbf{Gate simulator.} The simulator registers synthetic vehicles through the admin procedures, then sends requests from several threads through \texttt{sp\_\allowbreak{}entry} and \texttt{sp\_\allowbreak{}exit}. It mixes in unknown plates and cards, wrong lanes, retries, reused identifiers and races for one vehicle, checks that each retry returns the stored result, reject reason and session and that each reused identifier returns \texttt{REQUEST\_\allowbreak{}CONFLICT}, then checks a set of invariants on the final state and that each request identifier was logged exactly once. Any unexpected error fails the run. Table~\ref{tab:sim} gives one run. The number of calls exceeds the number of logged events because a replay or a conflict writes nothing. The simulator uses no access codes, and a final state cannot show that logs are append-only; the procedure and security suites cover both.
-
-\begin{table}[htbp]\centering\small
-\caption{Simulator run: \texttt{gate\_simulator.py -{}-vehicles 200 -{}-guests 40 -{}-requests 10000 -{}-threads 8 -{}-seed 7 -{}-ephemeral-keys}.}\label{tab:sim}
-\begin{tabular}{@{}>{\raggedright\arraybackslash}p{(\linewidth - 2\tabcolsep) * \real{0.40}}>{\raggedright\arraybackslash}p{(\linewidth - 2\tabcolsep) * \real{0.60}}@{}}
-\toprule
-\textbf{Item} & \textbf{Value} \\
-\midrule
-Environment & MySQL 8.4.2, account \texttt{cf\_guard}, server time 18:05 (daytime policies) \\
-Workload iterations & 10,000: 9,999 sent a gate request, 1 ended before one (guest pass refused) \\
-Gate calls & 10,290: 9,378 accepted, 912 rejected \\
-Distinct request ids = events logged & 9,999 \\
-Calls reusing an id & 291: 183 identical retries replayed, 108 \texttt{REQUEST\_CONFLICT} \\
-Unexpected errors, broken invariants & 0 \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-The seed fixes the requests that each thread draws, but not how the threads interleave, so counts vary slightly between runs. At night the policies on the side gate and on visitors reject many more entries.
-
-\textbf{Gate latency.} The same workload was run with 1 to 32 concurrent clients (Table~\ref{tab:latency}). Client and server shared one virtual machine with two virtual CPUs (Intel Xeon, 2.30~GHz) and 7~GB of memory, with default server settings and the report indexes loaded. Each client sends its next request as soon as the previous one is answered. Throughput peaks at 564 calls per second with four clients and gradually declines as concurrency increases. With 32 clients, 99\% of the calls are still answered within 0.15~s. The figures cover the database call only, not cameras, card readers or the network.
-
-\begin{table}[htbp]\centering\small
-\caption{Gate calls under concurrent load (MySQL 8.4.2, 10,000 workload iterations per row, second of two runs; the runs differ by at most 10\%).}\label{tab:latency}
-\begin{tabular}{@{}rrrrr@{}}
-\toprule
-\textbf{Clients} & \textbf{Calls per second} & \textbf{Median (ms)} & \textbf{95th percentile (ms)} & \textbf{99th percentile (ms)} \\
-\midrule
-1 & 261 & 3.5 & 4.4 & 5.4 \\
-4 & 564 & 6.3 & 10.1 & 14.3 \\
-8 & 517 & 13.7 & 23.3 & 33.2 \\
-16 & 472 & 30.4 & 51.8 & 66.0 \\
-32 & 459 & 61.6 & 112.3 & 142.2 \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\textbf{Query performance.} Eight queries, seven for reports and one for the open-alert list, were measured with EXPLAIN ANALYZE on synthetic histories of 10,000 and 100,000 gate events, before and after adding the indexes in \texttt{indexes.sql}. These cover the entry time and exit time of sessions, the person type with the entry time, and the time of gate events. All measurements ran on MySQL 8.4.2, on the machine described above. Table~\ref{tab:bench} gives one run at 100,000 events; each time is the median of three executions.
+\textbf{Effect of the report indexes.} Eight queries were measured with EXPLAIN ANALYZE on MySQL 8.4.2, before and after adding the indexes of Table~\ref{tab:indexes}. Table~\ref{tab:bench} gives one run at 100,000 gate events. The indexes reduce the rows read by every query limited to one month or to open sessions, and three further runs, each on a rebuilt database, showed the same. Monthly traffic reads the whole history, so its shorter time is not credited to the indexes; without them it read between 449,107 and 520,738 rows, depending on the run. The open-alert list uses none of them.
 
 \begin{table}[htbp]\centering\small
 \caption{Report queries at 100,000 gate events, before and after adding the indexes (MySQL 8.4.2; median of three executions).}\label{tab:bench}
@@ -658,17 +678,17 @@ Open alerts & 608 & 608 & 0.5 & 0.6 \\
 \end{tabular}
 \end{table}
 
-The indexes reduce the rows read by every query limited to one month or to open sessions. Three further runs, each on a rebuilt database, showed the same reduction, and each of these queries was faster in every run; daily traffic, for example, took 69 to 70~ms before and 41 to 49~ms after. Monthly traffic reads the whole history, so the indexes do not help it: with them it read 520,743 rows, and without them between 449,107 and 520,738, depending on the run. Its shorter time is therefore not credited to the indexes. The open-alert list uses none of them. Times vary between runs, so small differences are not conclusive.
+\textbf{Report totals.} The script \texttt{sim/\allowbreak{}check\_\allowbreak{}reports.py} recomputes the results of all 13 report statements from the base tables, without the analyst views. All 13 agree at 100,000 events.
 
-\textbf{Report totals.} The script \texttt{sim/\allowbreak{}check\_\allowbreak{}reports.py} runs the 13 report statements in \texttt{reports\_\allowbreak{}traffic.sql} and \texttt{check\_\allowbreak{}reports.sql} and compares each result with one recomputed from the base tables, without the analyst views. On the history of 100,000 events all 13 agree, on MySQL 8.4.2 and 8.0.46. It is run separately and is not among the 265 checks.
+\textbf{Limits.} These results are evidence, not proof: untested combinations may still deadlock, and the simulator does not use access codes. All measurements are in \texttt{docs/\allowbreak{}benchmark} in the repository; the final report will describe the tests in more detail.
 
-\textbf{Limits.} These results are evidence, not proof: untested combinations may still deadlock. The simulator does not test access codes under load. The test suites need no report indexes; on MySQL 8.4.2 all 265 checks were also run with the indexes loaded, and passed.
+\section{Task Division and Project Plan}\label{sec:tasks}
 
-\section{Task Division}\label{sec:tasks}
+\subsection{Task division}
 
-Table~\ref{tab:tasks} gives each member's responsibilities. At the date of this document, the administration pages for policies and gates and the analyst charts, both assigned to Le Hai Ngoc, are not finished; the analyst page shows tables. Table~\ref{tab:status} shows where each requirement is implemented and how it is verified.
+Table~\ref{tab:tasks} gives each member's responsibilities. At the date of this document, the administration pages for policies and gates (Le Hai Ngoc) and the analyst charts (Pham Thao Linh) are not finished; the analyst page shows tables. Table~\ref{tab:status} shows where each requirement is implemented and how it is verified.
 
-\begin{table}[!htbp]\centering\small
+\begin{table}[!htb]\centering\small
 \caption{Task division.}\label{tab:tasks}
 \begin{tabular}{@{}>{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.20}}>{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.14}}>{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.66}}@{}}
 \toprule
@@ -676,13 +696,13 @@ Table~\ref{tab:tasks} gives each member's responsibilities. At the date of this 
 \midrule
 Nguyen Minh Quyen & Database Architect & Requirements, ERD, normalization and DDL; procedures for entry, exit, codes, passes, permits and sales; constraint, procedure and concurrency tests; design document and ERD figures \\
 Huynh Le Hoang Ngoc & Security \& Testing & Role accounts, privileges, views, audit triggers and encryption; registration, ban and alert procedures and scheduled jobs; gate simulator and security tests; guard web pages (with Le Hai Ngoc) \\
-Pham Thao Linh & Analytics \& Performance & Synthetic histories of 10,000 and 100,000 gate events; daily, monthly and yearly traffic reports; peak-hour, dwell-time, cross-gate and delivery reports; index selection and EXPLAIN benchmarks \\
-Le Hai Ngoc & Web Developer & Flask application and role-based login; administration pages for people, vehicles, permits and bans; owner pages for vehicles, codes and history; administrator and analyst dashboards \\
+Pham Thao Linh & Analytics \& Performance & Synthetic histories of 10,000 and 100,000 gate events; daily, monthly and yearly traffic reports; peak-hour, dwell-time, cross-gate and delivery reports; index selection and EXPLAIN benchmarks; analyst charts \\
+Le Hai Ngoc & Web Developer & Flask application and role-based login; administration pages for people, vehicles, permits and bans; owner pages for vehicles, codes and history; administrator dashboard and analyst page \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\begin{table}[!htbp]\centering\small
+\begin{table}[!htb]\centering\small
 \caption{Requirements: implementation and verification.}\label{tab:status}
 \begin{tabular}{@{}>{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.18}}>{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.43}}>{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.39}}@{}}
 \toprule
@@ -700,6 +720,26 @@ FR16 & Role accounts, login lookup, web login & Privilege and web suites \\
 \end{tabular}
 \end{table}
 
+\subsection{Project plan}\label{sec:plan}
+
+Table~\ref{tab:plan} gives the timeline and deliverables of the five project activities. The milestones are the choice of topic (13 December), the peer review (18 December), this document (28 December), the final submission (1 January) and the presentation (8 January).
+
+\FloatBarrier
+\noindent\begin{minipage}{\linewidth}\centering\small
+\captionof{table}{Timeline and deliverables by activity.}\label{tab:plan}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.20}}>{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.44}}>{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.17}}>{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.19}}@{}}
+\toprule
+\textbf{Activity} & \textbf{Deliverables} & \textbf{Dates} & \textbf{State} \\
+\midrule
+1. Conceptual and logical design & Requirements, business rules, ERD, normalization, DDL & 14--23 Dec & Done \\
+2. Physical implementation & Tables, sample data, procedures, triggers, scheduled jobs, views, roles, web application & 18--30 Dec & Policy and gate pages, analyst charts open \\
+3. Verification and validation & Test suites, gate simulator, report check; web security check and rebuild on a clean machine & 20--30 Dec & Last two planned \\
+4. Performance testing & Histories of 10,000 and 100,000 events, indexes, measurements before and after, gate latency & 23--28 Dec & Done \\
+5. Final presentation & Report and slides (1 January); presentation (8 January) & 28 Dec--8 Jan & Planned \\
+\bottomrule
+\end{tabular}
+\end{minipage}
+
 \begin{thebibliography}{9}\footnotesize\setlength{\itemsep}{1pt}\setlength{\parskip}{0pt}
 \bibitem{dbsc} A. Silberschatz, H. F. Korth, S. Sudarshan. \emph{Database System Concepts}, 7th ed. McGraw-Hill, 2019.
 \bibitem{mysql-isolation} Oracle. \emph{MySQL 8.4 Reference Manual}: Transaction Isolation Levels. \url{https://dev.mysql.com/doc/refman/8.4/en/innodb-transaction-isolation-levels.html}
@@ -707,11 +747,11 @@ FR16 & Role accounts, login lookup, web login & Privilege and web suites \\
 \bibitem{mysql-errors} Oracle. \emph{MySQL 8.4 Reference Manual}: InnoDB Error Handling. \url{https://dev.mysql.com/doc/refman/8.4/en/innodb-error-handling.html}
 \bibitem{mysql-generated} Oracle. \emph{MySQL 8.4 Reference Manual}: CREATE TABLE and Generated Columns. \url{https://dev.mysql.com/doc/refman/8.4/en/create-table-generated-columns.html}
 \bibitem{mysql-create-index} Oracle. \emph{MySQL 8.4 Reference Manual}: CREATE INDEX Statement. \url{https://dev.mysql.com/doc/refman/8.4/en/create-index.html}
+\bibitem{mysql-partition} Oracle. \emph{MySQL 8.4 Reference Manual}: Restrictions and Limitations on Partitioning. \url{https://dev.mysql.com/doc/refman/8.4/en/partitioning-limitations.html}
 \bibitem{gcm} M. Dworkin. \emph{Recommendation for Block Cipher Modes of Operation: Galois/Counter Mode (GCM) and GMAC}. NIST SP 800-38D, 2007.
 \bibitem{rfc2104} H. Krawczyk, M. Bellare, R. Canetti. \emph{HMAC: Keyed-Hashing for Message Authentication}. RFC 2104, 1997.
 \end{thebibliography}
 
-\clearpage
 \appendix
 \section{Detailed Entity-Relationship Diagrams}\label{sec:erddetail}
 
@@ -737,11 +777,20 @@ Figures~\ref{fig:erdpeople}--\ref{fig:erdmon} show every attribute and all 36 re
 \caption{Gate events, alerts and audit log.}\label{fig:erdmon}
 \end{figure}
 
-\clearpage
 \section{Table Definitions}\label{sec:ddl}
 
-The statements below create all 17 relations with their keys, checks and generated columns. They are taken from \texttt{sql/schema.sql} with comments removed. Triggers, views, procedures and privileges are in the \texttt{sql} folder of the repository.
+The statements below create all 17 relations with their keys, checks and generated columns. They are taken from \texttt{sql/schema.sql}, without comments and with long lines broken. Appendix~\ref{sec:viewddl} gives the views and report indexes. Triggers, procedures and privileges are in the \texttt{sql} folder of the repository.
 
-\lstinputlisting[basicstyle=\ttfamily\scriptsize,frame=none,aboveskip=6pt]{ddl_tables.sql}
+\begin{multicols}{2}
+\lstinputlisting[basicstyle=\ttfamily\scriptsize,frame=none,aboveskip=0pt,breakindent=12pt]{ddl_tables.sql}
+\end{multicols}
+
+\section{View and Index Definitions}\label{sec:viewddl}
+
+The statements below create the ten views (\texttt{sql/views.sql}) and the four report indexes (\texttt{sql/indexes.sql}), with comments removed. All other indexes are declared with the tables in Appendix~\ref{sec:ddl} or created by MySQL for foreign keys.
+
+\begin{multicols}{2}
+\lstinputlisting[basicstyle=\ttfamily\scriptsize,frame=none,aboveskip=0pt,breakindent=12pt]{ddl_views_indexes.sql}
+\end{multicols}
 
 \end{document}
