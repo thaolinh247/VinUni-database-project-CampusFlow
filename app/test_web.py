@@ -147,7 +147,7 @@ def _(c):
 @test('A2 vehicle list: sorts both ways by each column, keeps the filter, ignores an unknown sort column')
 def _(c):
     adm = admin(c)
-    # a type of its own: the list stops at 200 rows, and earlier suites leave more vehicles than that
+    # a type of its own: the list shows 50 rows a page, and earlier suites leave more vehicles than that
     vtype = ex(c, "INSERT INTO vehicle_types (name) VALUES (%s)", (uid('A2'),))
     vids = {}
     for owner in ('ZZ Test', 'AA Test', 'MM Test'):
@@ -191,8 +191,12 @@ def _(c):
     ex(c, "INSERT INTO blacklist (vehicle_id, reason, valid_from) VALUES "
           "(%s, 'later ban', SYSDATE() + INTERVAL 1 DAY)", (vids[1],))
 
-    def ids(path, **query):
-        r = b.get(path, query_string=query)
+    def ids(path, plate=None, **query):
+        if plate:                          # like the form: POST, then the list with a vehicle id
+            r = b.post('/admin/plate-search', data={'list': path.split('/')[-1], 'plate': plate, **query},
+                       follow_redirects=True)
+        else:
+            r = b.get(path, query_string=query)
         eq(r.status_code, 200, f'{path} {query}')
         return [int(x) for x in re.findall(r'data-row-id="(\d+)"', r.text)]
 
@@ -217,7 +221,99 @@ def _(c):
         last = ids(path, plate=plates[0], sort='until', dir='desc')[0]
         check(last in (permits[0], bans['open ban']), f'{path}: no end date sorts as the latest')
         eq(ids(path, sort='1; DROP TABLE permits'), down, f'{path} unknown sort column -> newest first')
-        check('Invalid plate format' in b.get(path, query_string={'plate': '???'}).text, f'{path} bad plate')
+
+
+@test('A4 plate search: a bad or unknown plate gives an empty list and a message; no plate in any URL')
+def _(c):
+    b = browser(account(c, 'ADMIN')[0])
+    plate = owned_vehicle(c)[0]
+    vid = q1(c, "SELECT vehicle_id FROM vehicles WHERE plate_hmac = %s", (web.crypto.plate_hmac(web.KEYS, plate),))
+    ex(c, "INSERT INTO blacklist (vehicle_id, reason, valid_from) VALUES (%s, 'A4', SYSDATE())", (vid,))
+    for name, empty in (('vehicles', 'No vehicles found'), ('permits', 'No permits found'),
+                        ('blacklist', 'No bans found')):
+        path = f'/admin/{name}'
+        check(empty not in b.get(path).text, f'{name}: rows without a filter')
+
+        def search(text, **fields):
+            r = b.post('/admin/plate-search', data={'list': name, 'plate': text, **fields})
+            eq(r.status_code, 302, f'{name} {text}')
+            check(text not in r.location and 'plate=' not in r.location, f'plate in the URL: {r.location}')
+            return r.location, b.get(r.location).text
+
+        for text, message in (('???', 'invalid plate format'), (new_plate(), 'No vehicle has this plate')):
+            url, page = search(text)
+            check(message in page and empty in page, f'{name} {text}: message and empty list')
+            check(empty in b.get(url).text, f'{name} {text}: still empty after a reload')
+        for bad in ('0', 'x', '-1', '99999999999999999999', '\u00b2'):
+            check(empty in b.get(path, query_string={'vehicle': bad}).text, f'{name} vehicle={bad}')
+
+        url, page = search(plate, sort='plate', dir='desc')
+        check(url.startswith(path + '?') and f'vehicle={vid}' in url and 'sort=plate' in url, url)
+        check(empty not in page and 'Showing 1\u20131 of 1' in page, f'{name}: one row')
+        check(web.crypto.mask_plate(plate) in page and plate not in page, f'{name}: masked plate only')
+        kept = b.post('/admin/plate-search', data={'list': name, 'plate': '', 'vehicle': vid})
+        check(f'vehicle={vid}' in kept.location, f'{name}: changing another filter keeps the plate')
+        check('vehicle=' not in b.post('/admin/plate-search', data={'list': name, 'plate': ''}).location, 'no filter')
+    eq(b.post('/admin/plate-search', data={'list': 'persons', 'plate': plate}).status_code, 400, 'unknown list')
+
+
+@test('A5 vehicles, permits and blacklist: pages show every row once, keep filter and order, and clamp the number')
+def _(c):
+    adm, size = admin(c), web.PAGE_SIZE
+    vtype = ex(c, "INSERT INTO vehicle_types (name) VALUES (%s)", (uid('A5'),))
+    pid = person(c)
+    vid = 0
+    for _i in range(size + 1):
+        vid = call(c, 'sp_register_vehicle', adm, pid, vtype,
+                   *web.crypto.plate_columns(web.KEYS, new_plate()), None)[6]
+        call(c, 'sp_issue_permit', adm, vid, None, None, None)
+        ex(c, "INSERT INTO blacklist (vehicle_id, reason, valid_from) VALUES (%s, 'A5', SYSDATE())", (vid,))
+    c.commit()
+    b = browser(account(c, 'ADMIN')[0])
+
+    def walk(path, **query):
+        """Row ids of every page, following the Next links."""
+        seen, url = [], None
+        while True:
+            page = (b.get(url) if url else b.get(path, query_string=query)).text
+            rows = [int(x) for x in re.findall(r'<tr(?: data-row-id="\d+")?>\s*<td>(\d+)</td>', page)]
+            check(0 < len(rows) <= size, f'{path}: {len(rows)} rows on a page')
+            seen += rows
+            link = re.search(r'rel="next" href="([^"]+)"', page)
+            if not link:
+                return seen, page
+            url = link.group(1).replace('&amp;', '&')
+
+    seen, last = walk('/admin/vehicles', vehicle_type_id=vtype, sort='type', dir='asc')   # all equal: ties
+    eq(len(seen), size + 1, 'filter kept on page 2')
+    check(f'Showing {size + 1}\u2013{size + 1} of {size + 1}' in last and 'Page 2 of 2' in last, 'row numbers')
+    for path, table, key in (('/admin/vehicles', 'vehicles', 'vehicle_id'), ('/admin/permits', 'permits', 'permit_id'),
+                             ('/admin/blacklist', 'blacklist', 'blacklist_id')):
+        expected = [r[0] for r in q(c, f"SELECT {key} FROM {table} ORDER BY {key}")]
+        eq(walk(path, sort='id', dir='asc')[0], expected, f'{path}: every row once, in order')
+    first = b.get('/admin/vehicles', query_string={'vehicle_type_id': vtype}).text
+    for number, text in (('999', 'Page 2 of 2'), ('0', 'Page 1 of 2'), ('-1', 'Page 1 of 2'), ('x', 'Page 1 of 2'),
+                         ('9' * 30, 'Page 1 of 2')):
+        check(text in b.get('/admin/vehicles', query_string={'vehicle_type_id': vtype, 'page': number}).text,
+              f'page={number}')
+    check('rel="prev"' not in first and 'rel="next"' in first, 'links of the first page')
+
+
+@test('A6 a wrong id or number in a URL never gives an error page: too long, or digits that are not ASCII')
+def _(c):
+    b = browser(account(c, 'ADMIN')[0])
+    long, odd = '9' * 5000, ('\u00b2', '\u2460', '\u0663', '-1', '1.5', ' ', 'x', '99999999999')
+    for path, names in (('/admin/vehicles', ('vehicle', 'vehicle_type_id', 'page')),
+                        ('/admin/permits', ('vehicle', 'page')), ('/admin/blacklist', ('vehicle', 'page')),
+                        ('/admin/persons', ('person_type_id',)),
+                        ('/admin/policies', ('policy_id', 'person_type_id', 'vehicle_type_id', 'gate_id'))):
+        for name in names:
+            for value in (long, *odd):
+                eq(b.get(path, query_string={name: value}).status_code, 200, f'{path} {name}={value[:12]!r}')
+    for name in ('vehicles', 'permits', 'blacklist'):
+        r = b.post('/admin/plate-search', data={'list': name, 'plate': '', 'vehicle': long, 'status': ''})
+        eq(r.status_code, 302, f'{name} search')
+        eq(b.get(r.location).status_code, 200, f'{name} after the search')
 
 
 @test('P1 policy creation, validation, immutability, and deletion safeguards')

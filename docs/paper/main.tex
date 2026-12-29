@@ -630,7 +630,7 @@ Telephone number & \texttt{phone\_\allowbreak{}enc}, \texttt{visitor\_\allowbrea
 
 \section{Testing}\label{sec:testing}
 
-Twelve automated suites with 265 checks, followed by a run of the gate simulator, all pass on the target release line (MySQL 8.4.2) and also on MySQL 8.0.46 (Table~\ref{tab:tests}). The script \texttt{run\_\allowbreak{}all\_\allowbreak{}tests.\allowbreak{}sh} rebuilds the database, runs everything and stops with an error code at the first suite that fails. A check is one SQL statement in the first suite, one race scenario in the two concurrency suites, and one test case elsewhere.
+Twelve automated suites with 275 checks, followed by a run of the gate simulator, all pass on the target release line (MySQL 8.4.2) and also on MySQL 8.0.46 (Table~\ref{tab:tests}). The script \texttt{run\_\allowbreak{}all\_\allowbreak{}tests.\allowbreak{}sh} rebuilds the database, runs everything and stops with an error code at the first suite that fails. A check is one SQL statement in the first suite, one race scenario in the two concurrency suites, and one test case elsewhere.
 
 \begin{table}[htbp]\centering\small
 \caption{Test suites and results (identical on MySQL 8.4.2 and 8.0.46).}\label{tab:tests}
@@ -647,10 +647,10 @@ Admin procedures & Vehicle registration, banned plates, permit status, audit of 
 Caller identity & User-specific procedures refuse other callers, also on a replay, and change nothing & 7 \\
 Owner isolation & Owners see only their own vehicles, history and codes & 8 \\
 Least privilege & Exact grants per role, and real logins with the five accounts; procedures run as the locked account \texttt{cf\_definer} & 10 \\
-Web application & Login, roles, cross-site requests, escaping of user text, adding and editing a person, sorting vehicles, QR codes of owners, guard pages & 17 \\
+Web application & Login, roles, cross-site requests, escaping of user text, adding and editing a person, search, filters and pages of the admin lists, policies, gates and lanes, QR codes of owners, guard pages, dashboards & 27 \\
 Connection reuse and retry & No user or unfinished transaction leaks to the next request; bounded retry after a deadlock or lock-wait timeout & 9 \\
 Encryption & Keys, normalization, digests, tampering, key rotation & 12 \\
-\textbf{Total} &  & \textbf{265} \\
+\textbf{Total} &  & \textbf{275} \\
 \bottomrule
 \end{tabular}
 \end{table}

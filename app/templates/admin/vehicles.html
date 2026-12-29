@@ -1,11 +1,12 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
 {% block content %}
+{% set query = {'vehicle': vehicle_q, 'vehicle_type_id': type_q, 'status': status_q} %}
 <div class="cf-page-header"><h1 class="cf-page-title">Vehicles</h1></div>
 
-<form method="get" class="row g-2 mb-3" aria-label="Filter vehicles">
+<form method="post" action="{{ url_for('admin_plate_search') }}" class="row g-2 mb-3" aria-label="Filter vehicles">
   <div class="col-md-3">
-    <input class="form-control" name="plate" placeholder="Exact plate, e.g. 29X1-000.01" aria-label="Exact plate" value="{{ plate_q }}">
+    {{ ui.plate_search('vehicles', vehicle_q) }}
   </div>
   <div class="col-md-2">
     <select class="form-select" name="vehicle_type_id">
@@ -46,11 +47,12 @@
 
 {% macro sort_link(col, label) -%}
   {%- set next_dir = 'desc' if sort_q == col and dir_q == 'asc' else 'asc' -%}
-  <a class="text-decoration-none" href="{{ url_for('admin_vehicles', plate=plate_q, vehicle_type_id=type_q, status=status_q, sort=col, dir=next_dir) }}">
+  <a class="text-decoration-none" href="{{ url_for('admin_vehicles', vehicle=vehicle_q, vehicle_type_id=type_q, status=status_q, sort=col, dir=next_dir) }}">
     {{ label }}{% if sort_q == col %} {{ '▲' if dir_q == 'asc' else '▼' }}{% endif %}
   </a>
 {%- endmacro %}
 
+{{ ui.plate_note('admin_vehicles', query, vehicle_q, plate_masked, sort_q, dir_q) }}
 <div class="cf-table-wrap"><table class="table">
   <thead>
     <tr>
@@ -77,5 +79,5 @@
   {% endfor %}
   </tbody>
 </table></div>
-{{ ui.limit_note(vehicles) }}
+{{ ui.pages('admin_vehicles', query, pager, sort_q, dir_q) }}
 {% endblock %}

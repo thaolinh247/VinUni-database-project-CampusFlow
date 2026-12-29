@@ -171,15 +171,75 @@ def read_sort(columns):
     return key, "desc" if request.args.get("dir") == "desc" else "asc", columns[key]
 
 
-def plate_filter():
-    """(text typed, HMAC or None) for an exact plate search: plates are stored as HMAC."""
-    text = request.args.get("plate", "").strip()
-    if text:
+# Admin lists with a plate search: endpoint and the other filters its form sends.
+SEARCH_LISTS = {
+    "vehicles": ("admin_vehicles", ("vehicle_type_id", "status")),
+    "permits": ("admin_permits", ("status",)),
+    "blacklist": ("admin_blacklist", ("state",)),
+}
+PAGE_SIZE = 50
+
+
+@app.route("/admin/plate-search", methods=["POST"])
+@login_required("ADMIN")
+def admin_plate_search():
+    """Filter form of the lists above. The plate comes in the POST body and the redirect carries only a
+    vehicle id, so a plate never appears in a URL (browser history, access logs).
+    vehicle=0 means "searched, nothing found": the list is then empty, not unfiltered."""
+    if request.form.get("list") not in SEARCH_LISTS:
+        abort(400)
+    endpoint, filters = SEARCH_LISTS[request.form["list"]]
+    query = {k: request.form[k] for k in (*filters, "vehicle", "sort", "dir") if request.form.get(k)}
+    text = request.form.get("plate", "").strip()
+    if text:                               # a new plate replaces the one searched before
+        query["vehicle"] = 0
         try:
-            return text, crypto.plate_hmac(KEYS, crypto.normalize_plate(text))
+            plate_hmac = crypto.plate_hmac(KEYS, crypto.normalize_plate(text))
+            with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
+                cur = conn.cursor()
+                cur.execute("SELECT MAX(vehicle_id) FROM vehicles WHERE plate_hmac = %s", (plate_hmac,))
+                query["vehicle"] = cur.fetchone()[0] or 0
+                cur.close()
+            if not query["vehicle"]:
+                flash("No vehicle has this plate")
         except crypto.InvalidValue:
-            flash("Invalid plate format for search")
-    return text, None
+            flash("Cannot search: invalid plate format, e.g. 29X1-000.01")
+    return redirect(url_for(endpoint, **query))
+
+
+def read_id(name):
+    """Whole number from ?name=, or None if missing or malformed. Only ASCII digits, at most 10 (the
+    largest id has 10): str.isdigit() also accepts characters such as \u00b2, and int() refuses very
+    long text, so both would end in an error page."""
+    text = request.args.get(name, "").strip()
+    return int(text) if re.fullmatch(r"[0-9]{1,10}", text) else None
+
+
+def plate_filter(cur):
+    """(vehicle id for the links, masked plate, SQL condition, arguments) from ?vehicle=.
+    Matches every row with the same plate, so a sold vehicle keeps its history. An id that is
+    wrong or unknown gives an empty list, never the full one."""
+    if not request.args.get("vehicle", "").strip():
+        return "", "", "", []
+    vid = read_id("vehicle") or 0
+    cur.execute("SELECT plate_hmac, plate_masked FROM vehicles WHERE vehicle_id = %s", (vid,))
+    row = cur.fetchone()
+    if row is None:
+        return "0", "", " AND FALSE", []
+    return str(vid), row["plate_masked"], " AND v.plate_hmac = %s", [row["plate_hmac"]]
+
+
+def fetch_page(cur, columns, source, order, args):
+    """(rows, pager) of the page in ?page=; a page out of range gives the nearest one."""
+    cur.execute(f"SELECT COUNT(*) AS n {source}", args)
+    total = cur.fetchone()["n"]
+    pages = max(1, -(-total // PAGE_SIZE))
+    page = min(read_id("page") or 1, pages)
+    start = (page - 1) * PAGE_SIZE
+    cur.execute(f"SELECT {columns} {source} ORDER BY {order} LIMIT %s OFFSET %s", [*args, PAGE_SIZE, start])
+    rows = cur.fetchall()
+    return rows, {"page": page, "pages": pages, "total": total,
+                  "first": start + 1 if rows else 0, "last": start + len(rows)}
 
 
 def read_email():
@@ -215,7 +275,8 @@ def admin_persons():
     # Search, filter and sort. Sort columns come from a whitelist, never from the request.
     q = " ".join(request.args.get("q", "").split())[:100]
     status_q = request.args.get("status", "")
-    type_q = request.args.get("person_type_id", "")
+    type_id = read_id("person_type_id")
+    type_q = "" if type_id is None else str(type_id)
     sort_q = request.args.get("sort", "id")
     dir_q = "desc" if request.args.get("dir") == "desc" else "asc"
     sort_cols = {"id": "p.person_id", "name": "p.full_name", "email": "p.email",
@@ -234,9 +295,9 @@ def admin_persons():
     if status_q in ("ACTIVE", "INACTIVE"):
         sql += " AND p.status = %s"
         args.append(status_q)
-    if type_q.isdigit():
+    if type_id is not None:
         sql += " AND p.person_type_id = %s"
-        args.append(int(type_q))
+        args.append(type_id)
     sql += f" ORDER BY {order} {'DESC' if dir_q == 'desc' else 'ASC'}"
 
     with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
@@ -319,8 +380,8 @@ def admin_vehicles():
             flash(f"Could not register vehicle: {error_text(e)}")
         return redirect(url_for("admin_vehicles"))
 
-    plate_q = request.args.get("plate", "").strip()
-    type_q = request.args.get("vehicle_type_id", "")
+    type_id = read_id("vehicle_type_id")
+    type_q = "" if type_id is None else str(type_id)
     status_q = request.args.get("status", "")
     # Sort columns come from a whitelist, never from the request. Default: newest first.
     sort_cols = {"id": "v.vehicle_id", "plate": "v.plate_masked", "type": "vt.name",
@@ -337,31 +398,23 @@ def admin_vehicles():
         cur.execute("SELECT vehicle_type_id, name FROM vehicle_types ORDER BY vehicle_type_id")
         vtypes = cur.fetchall()
 
-        sql = ("SELECT v.vehicle_id, v.plate_masked, v.status, vt.name AS vehicle_type, "
-               "p.full_name AS owner_name "
-               "FROM vehicles v "
-               "JOIN vehicle_types vt ON vt.vehicle_type_id = v.vehicle_type_id "
-               "LEFT JOIN persons p ON p.person_id = v.owner_person_id WHERE 1=1")
-        args = []
-        if plate_q:                        # exact match only: plates are stored as HMAC
-            try:
-                args.append(crypto.plate_hmac(KEYS, crypto.normalize_plate(plate_q)))
-                sql += " AND v.plate_hmac = %s"
-            except crypto.InvalidValue:
-                flash("Invalid plate format for search")
-        if type_q.isdigit():
-            sql += " AND v.vehicle_type_id = %s"
-            args.append(int(type_q))
+        vehicle_q, plate_masked, where, args = plate_filter(cur)
+        if type_id is not None:
+            where += " AND v.vehicle_type_id = %s"
+            args.append(type_id)
         if status_q in ("ACTIVE", "RETIRED"):
-            sql += " AND v.status = %s"
+            where += " AND v.status = %s"
             args.append(status_q)
-        sql += f" ORDER BY {sort_cols[sort_q]} {dir_q.upper()}, v.vehicle_id DESC LIMIT 200"
-        cur.execute(sql, args)
-        vehicles = cur.fetchall()
+        vehicles, pager = fetch_page(
+            cur, "v.vehicle_id, v.plate_masked, v.status, vt.name AS vehicle_type, p.full_name AS owner_name",
+            "FROM vehicles v "
+            "JOIN vehicle_types vt ON vt.vehicle_type_id = v.vehicle_type_id "
+            f"LEFT JOIN persons p ON p.person_id = v.owner_person_id WHERE 1=1{where}",
+            f"{sort_cols[sort_q]} {dir_q.upper()}, v.vehicle_id DESC", args)
         cur.close()
     return render_template("admin/vehicles.html", vehicles=vehicles, people=people,
-                           vtypes=vtypes, plate_q=plate_q, type_q=type_q, status_q=status_q,
-                           sort_q=sort_q, dir_q=dir_q)
+                           vtypes=vtypes, vehicle_q=vehicle_q, plate_masked=plate_masked, pager=pager,
+                           type_q=type_q, status_q=status_q, sort_q=sort_q, dir_q=dir_q)
 
 
 @app.route("/admin/vehicles/<int:vid>/owner", methods=["GET", "POST"])
@@ -424,34 +477,31 @@ def admin_permits():
             flash(f"Could not issue permit: {error_text(e)}")
         return redirect(url_for("admin_permits"))
 
-    plate_q, plate_hmac = plate_filter()
     status_q = request.args.get("status", "")
     sort_q, dir_q, sort_col = read_sort({
         "id": "pm.permit_id", "plate": "v.plate_masked", "owner": "p.full_name",
         "from": "pm.valid_from", "until": "COALESCE(pm.valid_until, '9999-12-31')", "status": "pm.status"})
-    where, args = "", []
-    if plate_hmac:
-        where += " AND v.plate_hmac = %s"
-        args.append(plate_hmac)
-    if status_q in ("ACTIVE", "SUSPENDED", "REVOKED"):
-        where += " AND pm.status = %s"
-        args.append(status_q)
     with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
         cur = conn.cursor(dictionary=True)
         cur.execute("SELECT v.vehicle_id, v.plate_masked FROM vehicles v "
                     "WHERE v.status = 'ACTIVE' AND v.owner_person_id IS NOT NULL "
                     "ORDER BY v.vehicle_id")
         vehicles = cur.fetchall()
-        cur.execute("SELECT pm.permit_id, pm.vehicle_id, v.plate_masked, pm.valid_from, "
-                    "pm.valid_until, pm.status, p.full_name AS owner_name "
-                    "FROM permits pm "
-                    "JOIN vehicles v ON v.vehicle_id = pm.vehicle_id "
-                    "LEFT JOIN persons p ON p.person_id = v.owner_person_id "
-                    f"WHERE 1=1{where} ORDER BY {sort_col} {dir_q.upper()}, pm.permit_id DESC LIMIT 200", args)
-        permits = cur.fetchall()
+        vehicle_q, plate_masked, where, args = plate_filter(cur)
+        if status_q in ("ACTIVE", "SUSPENDED", "REVOKED"):
+            where += " AND pm.status = %s"
+            args.append(status_q)
+        permits, pager = fetch_page(
+            cur, "pm.permit_id, pm.vehicle_id, v.plate_masked, pm.valid_from, pm.valid_until, pm.status, "
+                 "p.full_name AS owner_name",
+            "FROM permits pm "
+            "JOIN vehicles v ON v.vehicle_id = pm.vehicle_id "
+            f"LEFT JOIN persons p ON p.person_id = v.owner_person_id WHERE 1=1{where}",
+            f"{sort_col} {dir_q.upper()}, pm.permit_id DESC", args)
         cur.close()
     return render_template("admin/permits.html", vehicles=vehicles, permits=permits,
-                           plate_q=plate_q, status_q=status_q, sort_q=sort_q, dir_q=dir_q)
+                           vehicle_q=vehicle_q, plate_masked=plate_masked, pager=pager,
+                           status_q=status_q, sort_q=sort_q, dir_q=dir_q)
 
 
 @app.route("/admin/permits/<int:pid>/status", methods=["POST"])
@@ -1234,31 +1284,27 @@ def admin_blacklist():
             flash(f"Could not add to blacklist: {error_text(e)}")
         return redirect(url_for("admin_blacklist"))
 
-    plate_q, plate_hmac = plate_filter()
     state_q = request.args.get("state", "")
     sort_q, dir_q, sort_col = read_sort({
         "id": "b.blacklist_id", "plate": "v.plate_masked", "reason": "b.reason",
         "from": "b.valid_from", "until": "COALESCE(b.valid_until, '9999-12-31')"})
-    where, args = "", []
-    if plate_hmac:
-        where += " AND v.plate_hmac = %s"
-        args.append(plate_hmac)
-    where += {"current": " AND b.valid_from <= NOW() AND (b.valid_until IS NULL OR b.valid_until > NOW())",
-              "scheduled": " AND b.valid_from > NOW()",
-              "ended": " AND b.valid_until <= NOW()"}.get(state_q, "")
+    state_sql = {"current": " AND b.valid_from <= NOW() AND (b.valid_until IS NULL OR b.valid_until > NOW())",
+                 "scheduled": " AND b.valid_from > NOW()",
+                 "ended": " AND b.valid_until <= NOW()"}.get(state_q, "")
     with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
         cur = conn.cursor(dictionary=True)
         cur.execute("SELECT v.vehicle_id, v.plate_masked FROM vehicles v "
                     "WHERE v.status = 'ACTIVE' ORDER BY v.vehicle_id")
         vehicles = cur.fetchall()
-        cur.execute("SELECT b.blacklist_id, v.plate_masked, b.reason, b.valid_from, b.valid_until "
-                    "FROM blacklist b JOIN vehicles v ON v.vehicle_id = b.vehicle_id "
-                    f"WHERE 1=1{where} ORDER BY {sort_col} {dir_q.upper()}, b.blacklist_id DESC LIMIT 200", args)
-        bans = cur.fetchall()
+        vehicle_q, plate_masked, where, args = plate_filter(cur)
+        bans, pager = fetch_page(
+            cur, "b.blacklist_id, v.plate_masked, b.reason, b.valid_from, b.valid_until",
+            f"FROM blacklist b JOIN vehicles v ON v.vehicle_id = b.vehicle_id WHERE 1=1{where}{state_sql}",
+            f"{sort_col} {dir_q.upper()}, b.blacklist_id DESC", args)
         cur.close()
     return render_template("admin/blacklist.html", vehicles=vehicles, bans=bans,
-                           now=datetime.now(), plate_q=plate_q, state_q=state_q,
-                           sort_q=sort_q, dir_q=dir_q)
+                           now=datetime.now(), vehicle_q=vehicle_q, plate_masked=plate_masked,
+                           pager=pager, state_q=state_q, sort_q=sort_q, dir_q=dir_q)
 
 @app.route("/admin/blacklist/<int:bid>/lift", methods=["POST"])
 @login_required("ADMIN")
