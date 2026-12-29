@@ -1,0 +1,6 @@
+{# Small pieces used by several pages. #}
+{% macro plate(text) %}{% if text %}<span class="cf-plate">{{ text }}</span>{% endif %}{% endmacro %}
+{% macro status(value) -%}
+<span class="cf-status {{ 'is-on' if value in ('ACTIVE', 'VALID') else 'is-stop' if value in ('SUSPENDED', 'REVOKED') else 'is-off' }}">{{ value|capitalize }}</span>
+{%- endmacro %}
+{% macro when(value, empty='') %}{% if value %}<span class="text-nowrap">{{ value.strftime('%Y-%m-%d %H:%M') }}</span>{% else %}{{ empty }}{% endif %}{% endmacro %}
