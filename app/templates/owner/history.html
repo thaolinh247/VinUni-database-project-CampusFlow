@@ -1,29 +1,32 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block content %}
-<h4 class="mb-3">My vehicle history</h4>
+<div class="cf-page-header"><h1 class="cf-page-title">My vehicle history</h1></div>
 
-<form method="get" class="row g-2 mb-3">
+<form method="get" class="row g-2 mb-4 align-items-end">
   <div class="col-md-4">
-    <input class="form-control" type="datetime-local" name="from" value="{{ f_from }}" title="Entered from">
+    <label class="form-label" for="from">Entered from</label>
+    <input class="form-control" id="from" type="datetime-local" name="from" value="{{ f_from }}">
   </div>
   <div class="col-md-4">
-    <input class="form-control" type="datetime-local" name="to" value="{{ f_to }}" title="Entered before">
+    <label class="form-label" for="to">Entered before</label>
+    <input class="form-control" id="to" type="datetime-local" name="to" value="{{ f_to }}">
   </div>
   <div class="col-md-2"><button class="btn btn-outline-secondary w-100">Filter</button></div>
   <div class="col-md-2"><a class="btn btn-link w-100" href="{{ url_for('owner_history') }}">Reset</a></div>
 </form>
 
-<table class="table table-sm table-bordered bg-white">
-  <thead class="table-light">
+<div class="cf-table-wrap"><table class="table">
+  <thead>
     <tr><th>Vehicle</th><th>Entry gate</th><th>Entered</th><th>Exit gate</th><th>Exited</th><th>Credential</th><th>Minutes</th></tr>
   </thead>
   <tbody>
   {% for s in sessions %}
-    <tr><td>{{ s.plate_masked }}</td><td>{{ s.entry_gate }}</td><td>{{ s.entry_time }}</td>
-        <td>{{ s.exit_gate or '' }}</td><td>{{ s.exit_time or 'still on campus' }}</td>
+    <tr><td>{{ ui.plate(s.plate_masked) }}</td><td>{{ s.entry_gate }}</td><td>{{ ui.when(s.entry_time) }}</td>
+        <td>{{ s.exit_gate or '' }}</td><td>{{ ui.when(s.exit_time, 'still on campus') }}</td>
         <td>{{ s.entry_credential }}</td><td>{{ s.dwell_minutes if s.dwell_minutes is not none else '' }}</td></tr>
   {% else %}<tr><td colspan="7" class="text-muted">No visits found</td></tr>
   {% endfor %}
   </tbody>
-</table>
+</table></div>
 {% endblock %}

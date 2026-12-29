@@ -561,13 +561,17 @@ def admin_lane_direction(gate_id, lane_id):
         return redirect(url_for("admin_gates"))
     try:
         with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
-            cur = conn.cursor(dictionary=True)
-            cur.execute("SELECT direction FROM gate_lanes WHERE lane_id = %s AND gate_id = %s FOR UPDATE",
-                        (lane_id, gate_id))
-            row = cur.fetchone()
-            if row is None:
-                abort(404)
-            old_direction = row["direction"]
+            # Same lock and rule as deactivation: turning the last OUT lane into IN also traps vehicles.
+            cur = conn.cursor()
+            cur.execute("SELECT gate_id FROM gates ORDER BY gate_id FOR UPDATE")
+            cur.fetchall()
+            lane, inside_count, has_other_out = lane_deactivation_state(conn, gate_id, lane_id, lock=True)
+            old_direction = lane["direction"]
+            if (old_direction == "OUT" and direction == "IN" and lane["status"] == "ACTIVE"
+                    and inside_count and not has_other_out):
+                conn.rollback()
+                flash(f"Cannot change this OUT lane to IN: {inside_count} vehicle(s) are inside and no other Gate has an active OUT lane")
+                return redirect(url_for("admin_gates"))
             cur.execute("UPDATE gate_lanes SET direction = %s WHERE lane_id = %s AND gate_id = %s",
                         (direction, lane_id, gate_id))
             conn.commit()

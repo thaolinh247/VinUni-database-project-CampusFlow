@@ -1,38 +1,43 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block content %}
-<h4 class="mb-3">Permits</h4>
+<div class="cf-page-header"><h1 class="cf-page-title">Permits</h1></div>
 
-<form method="post" class="row g-2 mb-4 bg-white p-3 border rounded">
+<form method="post" class="cf-panel is-action row g-3 mx-0 mb-4 align-items-end">
+  <h2 class="cf-panel-title col-12 mb-0">Issue a permit</h2>
   <div class="col-md-4">
-    <select class="form-select" name="vehicle_id" required>
+    <label class="form-label" for="vehicle">Vehicle</label>
+    <select class="form-select" id="vehicle" name="vehicle_id" required>
       {% for v in vehicles %}<option value="{{ v.vehicle_id }}">{{ v.plate_masked }} (#{{ v.vehicle_id }})</option>{% endfor %}
     </select>
   </div>
   <div class="col-md-3">
-    <input class="form-control" type="datetime-local" name="valid_from" title="From (empty = now)">
+    <label class="form-label" for="from">From (empty: now)</label>
+    <input class="form-control" id="from" type="datetime-local" name="valid_from">
   </div>
   <div class="col-md-3">
-    <input class="form-control" type="datetime-local" name="valid_until" title="Until (empty = open-ended)">
+    <label class="form-label" for="until">Until (empty: no end date)</label>
+    <input class="form-control" id="until" type="datetime-local" name="valid_until">
   </div>
   <div class="col-md-2"><button class="btn btn-primary w-100">Issue permit</button></div>
 </form>
 
-<table class="table table-sm table-bordered bg-white">
-  <thead class="table-light">
+<div class="cf-table-wrap"><table class="table">
+  <thead>
     <tr><th>ID</th><th>Vehicle</th><th>Owner</th><th>From</th><th>Until</th><th>Status</th><th>Change status</th></tr>
   </thead>
   <tbody>
   {% for p in permits %}
     <tr>
       <td>{{ p.permit_id }}</td>
-      <td>{{ p.plate_masked }}</td>
+      <td>{{ ui.plate(p.plate_masked) }}</td>
       <td>{{ p.owner_name or '' }}</td>
-      <td>{{ p.valid_from }}</td>
-      <td>{{ p.valid_until or 'no end date' }}</td>
-      <td>{{ p.status }}</td>
+      <td>{{ ui.when(p.valid_from) }}</td>
+      <td>{{ ui.when(p.valid_until, 'no end date') }}</td>
+      <td>{{ ui.status(p.status) }}</td>
       <td>
         <form method="post" action="{{ url_for('admin_permit_status', pid=p.permit_id) }}" class="d-flex gap-1">
-          <select class="form-select form-select-sm" name="status">
+          <select class="form-select form-select-sm" name="status" aria-label="New status" style="min-width: 8.5rem">
             {% for s in ['ACTIVE', 'SUSPENDED', 'REVOKED'] %}
               <option value="{{ s }}" {% if s == p.status %}selected{% endif %}>{{ s }}</option>
             {% endfor %}
@@ -43,5 +48,5 @@
     </tr>
   {% endfor %}
   </tbody>
-</table>
+</table></div>
 {% endblock %}

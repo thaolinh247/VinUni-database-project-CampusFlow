@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% block content %}
-<h4 class="mb-3">Create access policy</h4>
+<h1 class="cf-page-title mb-3">Create access policy</h1>
 <div class="alert alert-warning" role="alert">Creating a policy does not deactivate an existing policy. If both remain active, the existing matching rule may still win according to priority, DENY precedence, specificity, and policy ID. Review and deactivate the old policy manually when appropriate.</div>
-<form method="post" class="bg-white border rounded p-3"><div class="row g-3">
+<form method="post" class="cf-panel is-action"><div class="row g-3">
 <div class="col-md-4"><label class="form-label">Person type</label><select class="form-select" name="person_type_id"><option value="">Any</option>{% for x in person_types %}<option value="{{ x.person_type_id }}" {{ 'selected' if form.get('person_type_id') == x.person_type_id|string }}>{{ x.name }}</option>{% endfor %}</select></div>
 <div class="col-md-4"><label class="form-label">Vehicle type</label><select class="form-select" name="vehicle_type_id"><option value="">Any</option>{% for x in vehicle_types %}<option value="{{ x.vehicle_type_id }}" {{ 'selected' if form.get('vehicle_type_id') == x.vehicle_type_id|string }}>{{ x.name }}</option>{% endfor %}</select></div>
 <div class="col-md-4"><label class="form-label">Gate</label><select class="form-select" name="gate_id"><option value="">Global</option>{% for x in gates %}<option value="{{ x.gate_id }}" {{ 'selected' if form.get('gate_id') == x.gate_id|string }}>{{ x.gate_name }}</option>{% endfor %}</select></div>

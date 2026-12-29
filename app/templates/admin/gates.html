@@ -1,13 +1,14 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block content %}
-<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
-  <h1 class="h3 mb-0">Gate and Lane Management</h1>
+<div class="cf-page-header">
+  <h1 class="cf-page-title">Gate and Lane Management</h1>
   <span class="text-muted">Vehicles currently inside: {{ inside_count }}</span>
 </div>
 
-<section class="card mb-4">
-  <div class="card-body">
-    <h2 class="h5">Create a Gate</h2>
+<section class="cf-panel is-action mb-4">
+  <div>
+    <h2 class="cf-panel-title mb-1">Create a Gate</h2>
     <p class="text-muted">Each new Gate is created with one active IN lane and one active OUT lane.</p>
     <form method="post" action="{{ url_for('admin_gates') }}" class="row g-2 align-items-end">
       <div class="col-sm-8 col-md-6"><label class="form-label" for="gate_name">Gate name</label>
@@ -20,11 +21,11 @@
 {% if not gates %}<div class="alert alert-secondary">No Gates have been created.</div>{% endif %}
 {% for gate_id, lanes in gates|groupby('gate_id') %}
   {% set gate = lanes[0] %}
-  <section class="card mb-4">
-    <div class="card-header d-flex justify-content-between align-items-center">
-      <strong>{{ gate.gate_name }}</strong><span class="badge text-bg-secondary">{{ gate.gate_status }}</span>
+  <section class="cf-panel p-0 mb-4">
+    <div class="d-flex justify-content-between align-items-center p-3">
+      <h2 class="cf-panel-title mb-0">{{ gate.gate_name }}</h2>{{ ui.status(gate.gate_status) }}
     </div>
-    <div class="table-responsive"><table class="table table-sm align-middle mb-0">
+    <div class="cf-table-wrap border-start-0 border-end-0 rounded-0"><table class="table">
       <thead><tr><th>Lane</th><th>Direction</th><th>Status</th><th>Actions</th></tr></thead><tbody>
       {% for lane in lanes %}
         {% if lane.lane_id %}<tr>
@@ -42,15 +43,15 @@
               </select><button class="btn btn-sm btn-outline-primary">Change</button>
             </form>
           </td>
-          <td>{{ lane.status }}</td>
-          <td>{% if lane.status == 'ACTIVE' %}
+          <td>{{ ui.status(lane.lane_status) }}</td>
+          <td>{% if lane.lane_status == 'ACTIVE' %}
             <a class="btn btn-sm btn-outline-danger" href="{{ url_for('admin_lane_deactivate', gate_id=gate_id, lane_id=lane.lane_id) }}">Deactivate</a>
-            {% else %}<span class="text-muted">Inactive</span>{% endif %}
+            {% endif %}
           </td>
         </tr>{% else %}<tr><td colspan="4" class="text-muted">No lanes.</td></tr>{% endif %}
       {% endfor %}
     </tbody></table></div>
-    <div class="card-body border-top">
+    <div class="p-3">
       <form method="post" action="{{ url_for('admin_lane_create', gate_id=gate_id) }}" class="row g-2 align-items-end">
         <div class="col-sm-5"><label class="form-label">Add lane</label><input class="form-control" name="lane_name" maxlength="50" required></div>
         <div class="col-sm-3"><label class="form-label">Direction</label><select class="form-select" name="direction"><option value="IN">IN</option><option value="OUT">OUT</option></select></div>

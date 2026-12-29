@@ -1,19 +1,21 @@
 /* CampusFlow — Shared Chart.js helpers for Admin & Analyst dashboards.
-   Colorblind-safe palette (Deep Blue / Teal / Amber / Slate / Violet / Crimson). */
+   Colorblind-safe palette (blue / teal / amber / violet / pink; red is kept for denied requests and open alerts). */
 
 window.CFCharts = (function () {
   const PALETTE = {
-    primary: "#0f4c81",
-    secondary: "#0d9488",
-    accent: "#d97706",
-    danger: "#dc2626",
-    slate: "#64748b",
-    violet: "#7c3aed",
-    sky: "#0284c7",
-    grid: "#e2e8f0",
-    tick: "#475569",
-    series: ["#0f4c81", "#0d9488", "#d97706", "#64748b", "#7c3aed", "#0284c7"],
+    primary: "#2f55a4",
+    secondary: "#159a86",
+    accent: "#c98200",
+    danger: "#c83038",
+    slate: "#8a97b1",
+    violet: "#7b5bd6",
+    pink: "#d0608f",
+    grid: "#e1e7f1",
+    tick: "#4d5a75",
+    series: ["#2f55a4", "#159a86", "#c98200", "#7b5bd6", "#d0608f"],
   };
+
+  if (window.Chart) Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
 
   const REDUCED_MOTION =
     window.matchMedia &&
@@ -75,7 +77,7 @@ window.CFCharts = (function () {
             },
           },
           tooltip: {
-            backgroundColor: "#0f172a",
+            backgroundColor: "#182848",
             titleColor: "#f8fafc",
             bodyColor: "#e2e8f0",
             padding: 10,

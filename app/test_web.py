@@ -373,6 +373,10 @@ def _(c):
         result, _reason, _session = entry(c, lane_a_in, vehicle.plate, card=vehicle.card)
         eq(result, 'ACCEPTED', 'vehicle inside for OUT-lane checks')
 
+        link_a, link_b = (f'/admin/gates/{g}/lanes/{n}/deactivate' for g, n in ((gate_a, lane_a), (gate_b, lane_b)))
+        page = b.get('/admin/gates').text
+        check(link_a in page and link_b in page, 'active lanes have a Deactivate link')
+
         confirm = b.get(f'/admin/gates/{gate_b}/lanes/{lane_b}/deactivate')
         check(f'{existing_inside + 1} vehicle(s) inside campus' in confirm.text
               and 'Another Gate has an active OUT lane' in confirm.text,
@@ -387,6 +391,14 @@ def _(c):
         check('no other Gate has an active OUT lane' in blocked.text, 'last active OUT lane protected')
         eq(q1(c, "SELECT status FROM gate_lanes WHERE lane_id = %s", (lane_a,)), 'ACTIVE',
            'blocked lane remains active')
+        page = b.get('/admin/gates').text
+        check(link_a in page and link_b not in page, 'only the active lane keeps its Deactivate link')
+
+        turned = b.post(f'/admin/gates/{gate_a}/lanes/{lane_a}/direction',
+                        data={'direction': 'IN'}, follow_redirects=True)
+        check('Cannot change this OUT lane to IN' in turned.text, 'last active OUT lane cannot become IN')
+        eq(q1(c, "SELECT direction FROM gate_lanes WHERE lane_id = %s", (lane_a,)), 'OUT',
+           'blocked lane keeps its direction')
     finally:
         for gate_id in gate_ids:
             ex(c, "UPDATE gate_lanes SET status = 'INACTIVE' WHERE gate_id = %s", (gate_id,))
