@@ -15,11 +15,11 @@ and 5 describe the security and testing work of Dec 20-23 (branch `feature/secur
 |---|---|---|
 | Schema (ERD v3.3) | `sql/schema.sql`, `sql/seed_minimal.sql` | done; 17 tables; 15 in BCNF under the unconditional FDs, `vehicles` and `access_codes` in 2NF by choice (`docs/ERD_schema.md`) |
 | Gate and business procedures | `sql/procedures.sql` | done; entry / exit, overrides, access codes, guest passes, permits (issue, suspend / revoke), vehicle registration and sale, bans, alerts |
-| Security triggers | `sql/triggers.sql` | **new**; append-only logs, audit, locked columns, system actor |
-| Read paths | `sql/views.sql` | **new**; guard and analyst views, owner procedures, login lookup |
-| Roles and grants | `sql/roles.sql`, `sql/create_accounts.py` | **new**; five least-privilege roles and login accounts |
-| Application layer | `app/config.py`, `app/crypto.py`, `app/db.py` | **new**; connection settings, HMAC / AES-GCM, pooled connections per role |
-| Gate simulator | `sim/gate_simulator.py` | **new**; multi-threaded gate traffic through the real procedures |
+| Security triggers | `sql/triggers.sql` | done; append-only logs, audit, locked columns, system actor |
+| Read paths | `sql/views.sql` | done; guard and analyst views, owner procedures, login lookup |
+| Roles and grants | `sql/roles.sql`, `sql/create_accounts.py` | done; five least-privilege roles and login accounts |
+| Application layer | `app/config.py`, `app/crypto.py`, `app/db.py` | done; connection settings, HMAC / AES-GCM, pooled connections per role |
+| Gate simulator | `sim/gate_simulator.py` | done; multi-threaded gate traffic through the real procedures |
 | Tests | `sql/run_all_tests.sh` (13 suites) | 271 automated checks + a simulator run, all passing on MySQL 8.4.2 and 8.0.46 |
 | Web app (Flask) | `app/web.py`, `app/templates/` | done: login, admin (people, vehicles, permits, bans, policies, gates and lanes, dashboard with charts), guard (scan, override, guest pass, alerts), owner (vehicles, access codes as QR images, history), analyst (charts and tables by day, month and year, date and gate filters, CSV export) |
 | Scheduled events (FR13) | `sql/jobs.sql`, `sql/events.sql` | done; OVERSTAY and EXPIRED_PASS alerts, cleanup of expired codes, every minute (T1–T3, C12, R32) |

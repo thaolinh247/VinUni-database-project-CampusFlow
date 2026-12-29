@@ -133,6 +133,18 @@ Relationships (summary):
 
 ---
 
+## 🖥️ Web Application
+
+| Guard: scan at the gate | Admin: overview |
+|---|---|
+| ![Guard page after an accepted entry](docs/screenshots/guard-gate.png) | ![Admin dashboard](docs/screenshots/admin-overview.png) |
+| **Admin: gates and lanes** | **Analyst: traffic** |
+| ![Gate and lane management](docs/screenshots/admin-gates.png) | ![Analyst dashboard](docs/screenshots/analyst.png) |
+
+The figures shown come from synthetic data. The demo accounts are listed under *How to Run*.
+
+---
+
 ## 📁 Repository Structure
 
 ```
@@ -144,6 +156,9 @@ Relationships (summary):
 │   ├── ERD_schema.md          # relational schema (generated), constraints, rules, normalization
 │   ├── ERD_giai_thich.md      # ERD explanation (Vietnamese)
 │   ├── test_plan.md           # procedure-level and security test plan
+│   ├── PROJECT_STATUS.md      # what exists, security design, notes for each part
+│   ├── paper/                 # design document: main.pdf, its LaTeX source and the generated DDL appendices
+│   ├── screenshots/           # web pages shown in this README
 │   ├── benchmark/             # report queries before / after indexes.sql, at 10k and 100k gate events; gate latency
 │   └── erd/
 │       ├── campusflow_physical_erd.png
@@ -152,8 +167,11 @@ Relationships (summary):
 ├── app/
 │   ├── crypto.py              # HMAC-SHA256 lookups, AES-256-GCM *_enc values, plate masking, keys from env
 │   ├── db.py                  # one pool per MySQL account; per-request @app_user_id and cleanup; retry on deadlock
-│   ├── web.py                 # Flask pages: login, admin, guard, owner
-│   ├── templates/
+│   ├── config.py              # connection settings of every script, from the environment or .env
+│   ├── web.py                 # Flask pages: login, admin, guard, owner, analyst
+│   ├── analytics.py           # queries of the admin and analyst dashboards
+│   ├── templates/             # HTML pages (Jinja)
+│   ├── static/                # styles, chart helpers, font, logo
 │   ├── test_web.py            # guard pages and web security (login, roles, CSRF, XSS)
 │   ├── test_crypto.py
 │   └── test_connection_reuse.py
@@ -172,6 +190,8 @@ Relationships (summary):
     ├── triggers.sql           # system actor, append-only logs, locked columns, audit_logs
     ├── views.sql              # guard / analyst views, owner read procedures, login lookup
     ├── indexes.sql            # indexes for the report queries, loaded after the data
+    ├── reports_traffic.sql    # traffic reports by day, month and year with window functions (FR14)
+    ├── check_reports.sql      # reports on occupancy, peak hours, dwell time, cross-gate exits, deliveries, alerts
     ├── roles.sql              # MySQL roles r_guard, r_owner, r_admin, r_analyst, r_auth and their grants
     ├── create_accounts.py     # creates the cf_* login accounts from .env and gives each its role
     ├── seed_demo.py          # demo accounts, vehicles, cards, permits and guest passes
@@ -216,6 +236,10 @@ mysql -u root -p campusflow < sql/roles.sql
 python3 sql/create_accounts.py   # cf_guard, cf_owner, cf_admin, cf_analyst, cf_auth from .env
 mysql -u root -p campusflow < sql/events.sql   # runs the jobs every minute; leave it out before running a suite by hand
 
+# Optional: twelve months of synthetic traffic ending now, so that the dashboards and reports have data.
+# Run it before seed_demo.py and before any gate scan: it needs a database without gate events.
+python3 sim/generate_history.py --events 10000 --end "$(date '+%Y-%m-%d %H:%M')"
+
 # Optional: demo data (5 web accounts, vehicles, cards, permits, guest passes; CF_DEMO_PASSWORD in .env).
 python3 sql/seed_demo.py
 
@@ -227,6 +251,7 @@ MYSQL="mysql -u root -p" bash sql/run_all_tests.sh
 #    The rebuilt database has no events, no demo data and no report indexes. Load them again before
 #    a demo; without the events, no OVERSTAY / EXPIRED_PASS alert will appear by itself:
 mysql -u root -p campusflow < sql/events.sql
+python3 sim/generate_history.py --events 10000 --end "$(date '+%Y-%m-%d %H:%M')"
 python3 sql/seed_demo.py
 mysql -u root -p campusflow < sql/indexes.sql
 #    Check: this must list ev_session_alerts and ev_revoke_expired_codes.
@@ -235,6 +260,8 @@ mysql -u root -p -e "SHOW EVENTS FROM campusflow"
 # 3. Web app: http://127.0.0.1:5000 (needs FLASK_SECRET_KEY in .env and the accounts of step 1).
 #    FLASK_DEBUG=1 turns on reload and the debugger, for development only.
 python3 app/web.py
+#    Port 5000 already in use (on macOS often by AirPlay Receiver)? Use another one:
+#    PYTHONPATH=app python3 -m flask --app app/web.py run --port 5001
 
 # 4. Gate simulator (keys from .env; --ephemeral-keys for throwaway keys)
 python3 sim/gate_simulator.py --vehicles 200 --guests 40 --requests 10000 --threads 8
@@ -248,6 +275,22 @@ python3 sim/benchmark.py after_10k
 #    Report totals against the base tables, on the same data:
 python3 sim/check_reports.py
 ```
+
+### Demo accounts
+
+`seed_demo.py` creates these web accounts. All use the password set as `CF_DEMO_PASSWORD` in `.env`. Names, plates and cards are invented.
+
+| Username | Role | Try |
+|---|---|---|
+| `demo.admin` | Admin | Manage people, vehicles, permits, gates, lanes, policies and bans |
+| `demo.guard` | Guard | Scan plate `30X-000.02` with card `04:DE:00:00:00:00:01` at an IN lane, then at an OUT lane of the other gate |
+| `demo.owner1` | Vehicle owner | Create an access code (QR image); see the visit history |
+| `demo.owner2` | Vehicle owner | Plate `29X1-000.04` (card `04:DE:00:00:00:00:02`) has an expired permit, so entry is refused |
+| `demo.analyst` | Analyst | Traffic dashboard, filters and CSV export |
+
+Between 22:00 and 06:00 the sample policies close the Side gate for entry; use the Main gate then.
+
+### Notes
 
 `--seed N` repeats the same plates and cards, so with the keys from `.env` a second run with the same seed needs a clean database (step 1 again); otherwise it stops with a `Duplicate entry` error. Without `--seed`, or with `--ephemeral-keys`, no reset is needed.
 
