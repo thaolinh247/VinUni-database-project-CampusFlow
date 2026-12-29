@@ -298,7 +298,7 @@ python3 sql/to_dbml.py      # docs/erd/campusflow.dbml
 | Date | Milestone | Planned activities |
 |---|---|---|
 | Sun, Dec 13 | Team registration & topic selection | Finalize the topic, create the repository and README |
-| Dec 14 – Dec 17 | Requirements & conceptual design | Confirm current gate rules with security staff, define business rules, draft the ERD |
+| Dec 14 – Dec 17 | Requirements & conceptual design | Describe the current gate rule from the team's own use of the gates, define business rules, draft the ERD |
 | Fri, Dec 18 | Peer review | Review other teams' proposals, collect feedback on ours |
 | Dec 18 – Dec 24 | Logical & physical design, core implementation | Normalize the schema, write the DDL and seed data, implement the entry/exit procedures, access codes and guest passes, write integrity and concurrency tests alongside each procedure, set up roles and grants, build the gate simulator and the Flask skeleton |
 | Dec 25 – Dec 31 | Finishing & performance | Finalize triggers and scheduled events, views and reports, indexing benchmarks (10k and 100k events), dashboard, demo rehearsal |
