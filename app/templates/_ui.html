@@ -8,4 +8,19 @@
 {% macro sort_link(endpoint, query, col, label, sort_q, dir_q) -%}
 <a class="text-decoration-none" href="{{ url_for(endpoint, sort=col, dir='desc' if sort_q == col and dir_q == 'asc' else 'asc', **query) }}">{{ label }}{% if sort_q == col %} {{ '▲' if dir_q == 'asc' else '▼' }}{% endif %}</a>
 {%- endmacro %}
-{% macro limit_note(rows) %}{% if rows|length >= 200 %}<p class="text-muted small mt-2">Only the first 200 rows are shown. Use the filters to narrow the list.</p>{% endif %}{% endmacro %}
+{# Plate field of a filter form. The form is sent with POST, so the plate stays out of the URL. #}
+{% macro plate_search(list, vehicle_q) %}<input type="hidden" name="list" value="{{ list }}"><input type="hidden" name="vehicle" value="{{ vehicle_q }}"><input class="form-control" name="plate" placeholder="Exact plate, e.g. 29X1-000.01" aria-label="Exact plate" autocomplete="off">{% endmacro %}
+{# The plate the list is filtered by, masked, with a link that removes only this filter. #}
+{% macro plate_note(endpoint, query, vehicle_q, plate_masked, sort_q, dir_q) %}{% if vehicle_q %}<p class="mb-3">{% if plate_masked %}Showing only plate {{ plate(plate_masked) }}{% else %}The plate search found no vehicle.{% endif %} <a class="ms-2" href="{{ url_for(endpoint, sort=sort_q, dir=dir_q, **dict(query, vehicle='')) }}">Clear plate</a></p>{% endif %}{% endmacro %}
+{# Which rows are shown, and links to the other pages; `query` holds the current filters. #}
+{% macro pages(endpoint, query, pager, sort_q, dir_q) %}{% if pager.total %}
+<nav class="d-flex flex-wrap align-items-center gap-3 mt-3" aria-label="Pages">
+  <span class="text-muted small">Showing {{ pager.first }}–{{ pager.last }} of {{ pager.total }}</span>
+  {% if pager.pages > 1 %}
+  <span class="ms-auto d-flex align-items-center gap-2">
+    {% if pager.page > 1 %}<a class="btn btn-sm btn-outline-secondary" rel="prev" href="{{ url_for(endpoint, sort=sort_q, dir=dir_q, page=pager.page - 1, **query) }}">Previous</a>{% endif %}
+    <span class="small">Page {{ pager.page }} of {{ pager.pages }}</span>
+    {% if pager.page < pager.pages %}<a class="btn btn-sm btn-outline-secondary" rel="next" href="{{ url_for(endpoint, sort=sort_q, dir=dir_q, page=pager.page + 1, **query) }}">Next</a>{% endif %}
+  </span>
+  {% endif %}
+</nav>{% endif %}{% endmacro %}
