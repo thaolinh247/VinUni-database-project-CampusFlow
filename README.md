@@ -119,7 +119,7 @@ Main design decisions:
 - **Access policies** are checked on entry only: the highest priority wins, then DENY over ALLOW, then the most specific policy; no match means ALLOW ([`sql/policy_select.sql`](sql/policy_select.sql)). Policies already used by a session are frozen and replaced by a new version.
 - **Policy management (Admin).** Policy rule fields are immutable after creation; create a new policy to replace a rule. A policy referenced by a parking session cannot be deleted, but it can be deactivated. Old policies remain in the database for historical session references. When matching policies tie on priority, DENY wins, then the rule matching the most dimensions (person type, vehicle type and gate); a remaining tie uses the lowest policy ID. Deactivation changes status only.
 - **Gate and lane management (Admin).** Creating a gate and its default lanes is one transaction: it creates exactly one active IN lane and one active OUT lane, and rolls back the gate if either lane insert fails. Admins can add more lanes, rename or deactivate lanes, and change direction between IN and OUT. Direction changes are audited with the old and new direction, time and Admin actor; the lane's gate cannot be changed. Historical sessions keep their original lane references. The analytics events view uses direction-change audit history to report a lane's direction at event time.
-- **OUT lane deactivation.** The Admin page shows the current count of vehicles inside campus. Deactivation is blocked when vehicles remain inside and no other gate has an active OUT lane. If another gate has an active OUT lane, the Admin must confirm before deactivation; with no vehicles inside, deactivation does not require that confirmation. Changing an active OUT lane to IN is blocked in the same case. This rule checks lane status only.
+- **OUT lane deactivation.** The Admin page shows the current count of vehicles inside campus. Deactivation is blocked when vehicles remain inside and no other OUT lane is open. An OUT lane is open when both the lane and its gate are active; another OUT lane of the same gate counts. Changing an active OUT lane to IN is blocked in the same case. Every deactivation asks for confirmation.
 - **An inactive owner's vehicle cannot enter** by card, code or guard override (`OWNER_INACTIVE`); if it is already on campus it can still leave.
 - **Exit is never blocked by an expired permit or pass.** A vehicle whose permit or pass expired while on campus can still leave; only revoked or suspended credentials are rejected. Alerts never block exit.
 
@@ -151,6 +151,8 @@ The figures shown come from synthetic data. The demo accounts are listed under *
 .
 ├── README.md
 ├── requirements.txt
+├── requirements-lock.txt     # exact versions of the last full test run
+├── setup_demo.py             # one command: .env, database, accounts, synthetic traffic, demo data
 ├── .env.example               # names of every key / password the app needs (copy to .env, never commit)
 ├── docs/
 │   ├── ERD_schema.md          # relational schema (generated), constraints, rules, normalization
@@ -218,6 +220,18 @@ The figures shown come from synthetic data. The demo accounts are listed under *
 ## ▶️ How to Run
 
 Requirements: MySQL 8.4 LTS (≥ 8.0.18; all tests pass on 8.4.2 and 8.0.46) and Python 3.
+
+**Quick start** (needs the `mysql` client on the PATH):
+
+```bash
+pip install -r requirements.txt    # or requirements-lock.txt for the exact versions tested
+python3 setup_demo.py              # .env with random keys, database, accounts, traffic, demo data
+python3 app/web.py                 # http://127.0.0.1:5000
+```
+
+`setup_demo.py` keeps values already in `.env` and stops if the database `campusflow` exists; `--reset` drops it and builds a new one. The demo password is `CF_DEMO_PASSWORD` in `.env`.
+
+**Step by step**, the same work by hand:
 
 ```bash
 pip install -r requirements.txt

@@ -162,6 +162,26 @@ def read_text(name, max_len, message, required=True):
     return value
 
 
+def read_sort(columns):
+    """(key, direction, SQL column) from ?sort= and ?dir=. The SQL column comes from the given list,
+    never from the request; an unknown key means newest first."""
+    key = request.args.get("sort")
+    if key not in columns:
+        return "id", "desc", columns["id"]
+    return key, "desc" if request.args.get("dir") == "desc" else "asc", columns[key]
+
+
+def plate_filter():
+    """(text typed, HMAC or None) for an exact plate search: plates are stored as HMAC."""
+    text = request.args.get("plate", "").strip()
+    if text:
+        try:
+            return text, crypto.plate_hmac(KEYS, crypto.normalize_plate(text))
+        except crypto.InvalidValue:
+            flash("Invalid plate format for search")
+    return text, None
+
+
 def read_email():
     email = request.form.get("email", "").strip().lower()[:255]
     if not EMAIL_RE.fullmatch(email):
@@ -404,6 +424,18 @@ def admin_permits():
             flash(f"Could not issue permit: {error_text(e)}")
         return redirect(url_for("admin_permits"))
 
+    plate_q, plate_hmac = plate_filter()
+    status_q = request.args.get("status", "")
+    sort_q, dir_q, sort_col = read_sort({
+        "id": "pm.permit_id", "plate": "v.plate_masked", "owner": "p.full_name",
+        "from": "pm.valid_from", "until": "COALESCE(pm.valid_until, '9999-12-31')", "status": "pm.status"})
+    where, args = "", []
+    if plate_hmac:
+        where += " AND v.plate_hmac = %s"
+        args.append(plate_hmac)
+    if status_q in ("ACTIVE", "SUSPENDED", "REVOKED"):
+        where += " AND pm.status = %s"
+        args.append(status_q)
     with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
         cur = conn.cursor(dictionary=True)
         cur.execute("SELECT v.vehicle_id, v.plate_masked FROM vehicles v "
@@ -415,10 +447,11 @@ def admin_permits():
                     "FROM permits pm "
                     "JOIN vehicles v ON v.vehicle_id = pm.vehicle_id "
                     "LEFT JOIN persons p ON p.person_id = v.owner_person_id "
-                    "ORDER BY pm.permit_id DESC LIMIT 200")
+                    f"WHERE 1=1{where} ORDER BY {sort_col} {dir_q.upper()}, pm.permit_id DESC LIMIT 200", args)
         permits = cur.fetchall()
         cur.close()
-    return render_template("admin/permits.html", vehicles=vehicles, permits=permits)
+    return render_template("admin/permits.html", vehicles=vehicles, permits=permits,
+                           plate_q=plate_q, status_q=status_q, sort_q=sort_q, dir_q=dir_q)
 
 
 @app.route("/admin/permits/<int:pid>/status", methods=["POST"])
@@ -465,10 +498,13 @@ def lane_deactivation_state(conn, gate_id, lane_id, lock=False):
         abort(404)
     cur.execute("SELECT COUNT(DISTINCT vehicle_id) AS inside_count FROM parking_sessions WHERE open_flag = 1")
     inside_count = cur.fetchone()["inside_count"]
+    # Another way out: any other OUT lane, also of the same gate, where lane and gate are both active
+    # (sp_exit refuses a lane of an inactive gate).
     cur.execute(
-        "SELECT EXISTS (SELECT 1 FROM gate_lanes "
-        "WHERE direction = 'OUT' AND status = 'ACTIVE' AND gate_id <> %s) AS has_other_out",
-        (gate_id,),
+        "SELECT EXISTS (SELECT 1 FROM gate_lanes l JOIN gates g ON g.gate_id = l.gate_id "
+        "WHERE l.direction = 'OUT' AND l.status = 'ACTIVE' AND g.status = 'ACTIVE' "
+        "AND l.lane_id <> %s) AS has_other_out",
+        (lane_id,),
     )
     has_other_out = bool(cur.fetchone()["has_other_out"])
     cur.close()
@@ -570,7 +606,7 @@ def admin_lane_direction(gate_id, lane_id):
             if (old_direction == "OUT" and direction == "IN" and lane["status"] == "ACTIVE"
                     and inside_count and not has_other_out):
                 conn.rollback()
-                flash(f"Cannot change this OUT lane to IN: {inside_count} vehicle(s) are inside and no other Gate has an active OUT lane")
+                flash(f"Cannot change this OUT lane to IN: {inside_count} vehicle(s) are inside and no other OUT lane is open")
                 return redirect(url_for("admin_gates"))
             cur.execute("UPDATE gate_lanes SET direction = %s WHERE lane_id = %s AND gate_id = %s",
                         (direction, lane_id, gate_id))
@@ -592,11 +628,10 @@ def admin_lane_deactivate(gate_id, lane_id):
             flash("This lane is already inactive")
             return redirect(url_for("admin_gates"))
         if lane["direction"] == "OUT" and inside_count and not has_other_out:
-            flash(f"Cannot deactivate this OUT lane: {inside_count} vehicle(s) are inside and no other Gate has an active OUT lane")
+            flash(f"Cannot deactivate this OUT lane: {inside_count} vehicle(s) are inside and no other OUT lane is open")
             return redirect(url_for("admin_gates"))
         return render_template("admin/lane_deactivate.html", lane=lane,
-                               inside_count=inside_count, needs_confirmation=bool(
-                                   lane["direction"] == "OUT" and inside_count and has_other_out))
+                               inside_count=inside_count, has_other_out=has_other_out)
 
     if request.form.get("confirmed") != "yes":
         flash("Confirm lane deactivation before continuing")
@@ -615,7 +650,7 @@ def admin_lane_deactivate(gate_id, lane_id):
                 return redirect(url_for("admin_gates"))
             if lane["direction"] == "OUT" and inside_count and not has_other_out:
                 conn.rollback()
-                flash(f"Cannot deactivate this OUT lane: {inside_count} vehicle(s) are inside and no other Gate has an active OUT lane")
+                flash(f"Cannot deactivate this OUT lane: {inside_count} vehicle(s) are inside and no other OUT lane is open")
                 return redirect(url_for("admin_gates"))
             cur = conn.cursor()
             cur.execute("UPDATE gate_lanes SET status = 'INACTIVE' WHERE lane_id = %s AND gate_id = %s",
@@ -1199,6 +1234,18 @@ def admin_blacklist():
             flash(f"Could not add to blacklist: {error_text(e)}")
         return redirect(url_for("admin_blacklist"))
 
+    plate_q, plate_hmac = plate_filter()
+    state_q = request.args.get("state", "")
+    sort_q, dir_q, sort_col = read_sort({
+        "id": "b.blacklist_id", "plate": "v.plate_masked", "reason": "b.reason",
+        "from": "b.valid_from", "until": "COALESCE(b.valid_until, '9999-12-31')"})
+    where, args = "", []
+    if plate_hmac:
+        where += " AND v.plate_hmac = %s"
+        args.append(plate_hmac)
+    where += {"current": " AND b.valid_from <= NOW() AND (b.valid_until IS NULL OR b.valid_until > NOW())",
+              "scheduled": " AND b.valid_from > NOW()",
+              "ended": " AND b.valid_until <= NOW()"}.get(state_q, "")
     with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
         cur = conn.cursor(dictionary=True)
         cur.execute("SELECT v.vehicle_id, v.plate_masked FROM vehicles v "
@@ -1206,11 +1253,12 @@ def admin_blacklist():
         vehicles = cur.fetchall()
         cur.execute("SELECT b.blacklist_id, v.plate_masked, b.reason, b.valid_from, b.valid_until "
                     "FROM blacklist b JOIN vehicles v ON v.vehicle_id = b.vehicle_id "
-                    "ORDER BY b.blacklist_id DESC LIMIT 200")
+                    f"WHERE 1=1{where} ORDER BY {sort_col} {dir_q.upper()}, b.blacklist_id DESC LIMIT 200", args)
         bans = cur.fetchall()
         cur.close()
     return render_template("admin/blacklist.html", vehicles=vehicles, bans=bans,
-                           now=datetime.now())
+                           now=datetime.now(), plate_q=plate_q, state_q=state_q,
+                           sort_q=sort_q, dir_q=dir_q)
 
 @app.route("/admin/blacklist/<int:bid>/lift", methods=["POST"])
 @login_required("ADMIN")

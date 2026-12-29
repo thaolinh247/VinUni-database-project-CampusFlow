@@ -4,3 +4,8 @@
 <span class="cf-status {{ 'is-on' if value in ('ACTIVE', 'VALID') else 'is-stop' if value in ('SUSPENDED', 'REVOKED') else 'is-off' }}">{{ value|capitalize }}</span>
 {%- endmacro %}
 {% macro when(value, empty='') %}{% if value %}<span class="text-nowrap">{{ value.strftime('%Y-%m-%d %H:%M') }}</span>{% else %}{{ empty }}{% endif %}{% endmacro %}
+{# Column title that sorts the list; `query` holds the current filters. #}
+{% macro sort_link(endpoint, query, col, label, sort_q, dir_q) -%}
+<a class="text-decoration-none" href="{{ url_for(endpoint, sort=col, dir='desc' if sort_q == col and dir_q == 'asc' else 'asc', **query) }}">{{ label }}{% if sort_q == col %} {{ '▲' if dir_q == 'asc' else '▼' }}{% endif %}</a>
+{%- endmacro %}
+{% macro limit_note(rows) %}{% if rows|length >= 200 %}<p class="text-muted small mt-2">Only the first 200 rows are shown. Use the filters to narrow the list.</p>{% endif %}{% endmacro %}
