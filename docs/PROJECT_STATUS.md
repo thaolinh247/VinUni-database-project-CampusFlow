@@ -1,10 +1,10 @@
-# CampusFlow — project status (Dec 27, 2026)
+# CampusFlow — project status (Dec 29, 2026)
 
 COMP3030 final project. One MySQL database shared by every campus gate: access control
 lives in the data, so a vehicle can leave through any gate and the database itself
 guarantees one open session per vehicle, even when gates race.
 
-Sections 1 and 6 give the state on Dec 27: what exists and what is still open. Sections 2, 3
+Sections 1 and 6 give the state on Dec 29: what exists and what is still open. Sections 2, 3
 and 5 describe the security and testing work of Dec 20-23 (branch `feature/security-testing`).
 
 ---
@@ -20,11 +20,11 @@ and 5 describe the security and testing work of Dec 20-23 (branch `feature/secur
 | Roles and grants | `sql/roles.sql`, `sql/create_accounts.py` | **new**; five least-privilege roles and login accounts |
 | Application layer | `app/config.py`, `app/crypto.py`, `app/db.py` | **new**; connection settings, HMAC / AES-GCM, pooled connections per role |
 | Gate simulator | `sim/gate_simulator.py` | **new**; multi-threaded gate traffic through the real procedures |
-| Tests | `sql/run_all_tests.sh` (13 suites) | 265 automated checks + a simulator run, all passing on MySQL 8.4.2 and 8.0.46 |
-| Web app (Flask) | `app/web.py`, `app/templates/` | done: login, admin (people, vehicles, permits, bans, dashboard with charts), guard (scan, override, guest pass, alerts), owner (vehicles, access codes as QR images, history), analyst (charts and tables by day, month and year, date and gate filters, CSV export); still open: admin pages for policies, gates and lanes |
+| Tests | `sql/run_all_tests.sh` (13 suites) | 271 automated checks + a simulator run, all passing on MySQL 8.4.2 and 8.0.46 |
+| Web app (Flask) | `app/web.py`, `app/templates/` | done: login, admin (people, vehicles, permits, bans, policies, gates and lanes, dashboard with charts), guard (scan, override, guest pass, alerts), owner (vehicles, access codes as QR images, history), analyst (charts and tables by day, month and year, date and gate filters, CSV export) |
 | Scheduled events (FR13) | `sql/jobs.sql`, `sql/events.sql` | done; OVERSTAY and EXPIRED_PASS alerts, cleanup of expired codes, every minute (T1–T3, C12, R32) |
 | Reports (FR12, FR14, FR15) | `sql/reports_traffic.sql`, `sql/check_reports.sql`, `sim/check_reports.py` | done; 13 report statements match totals recomputed from the base tables at 100k gate events |
-| Indexes / benchmark | `sql/indexes.sql`, `sim/generate_history.py`, `sim/benchmark.py`, `docs/benchmark/` | done; measured before and after the indexes at 10k and 100k gate events; the `*_mysql84.txt` files are on MySQL 8.4.2 (used in the design document), the others on 26.7.0 |
+| Indexes / benchmark | `sql/indexes.sql`, `sim/generate_history.py`, `sim/benchmark.py`, `docs/benchmark/` | done; the first four indexes measured before and after at 10k and 100k gate events, the fifth (`audit_logs`, lane direction history) in `lane_direction_index_mysql84.txt`; the `*_mysql84.txt` files are on MySQL 8.4.2 (used in the design document), the others on 26.7.0 |
 | Gate latency | `sim/gate_simulator.py`, `docs/benchmark/gate_latency_mysql84.txt` | measured with 1 to 32 concurrent clients on MySQL 8.4.2 |
 
 ---
@@ -183,4 +183,4 @@ The MySQL server must run in campus time: `time_zone = '+07:00'`.
 | Item | Status |
 |---|---|
 | Separate gate account (`cf_gate`) | not split; the simulator and guard web share `cf_guard` |
-| Flask web app | admin pages for policies, gates and lanes; charts on the analyst page. Login has no limit on failed attempts |
+| Flask web app | gates cannot be renamed or deactivated, and an inactive lane or policy cannot be reactivated, from the web. Login has no limit on failed attempts |

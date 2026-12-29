@@ -1,0 +1,63 @@
+MySQL 8.4.2, 29 December 2026. Query Q7 (rejected scans, one month) of sim/benchmark.py.
+"New view": v_an_events takes lane_direction from audit_logs (a lane can now change direction).
+"Old view": v_an_events of commit 7317e6e. Fifth index: ix_audit_record_action_time.
+Run on another machine than the other *_mysql84.txt files: compare the times within this file only.
+Median of three EXPLAIN ANALYZE executions, one generated history per size.
+
+gate events configuration                    median ms  rows read
+10000       old view, 4 report indexes             1.0        883
+10000       new view, no report indexes           29.5      79121
+10000       new view, 4 report indexes            27.0      69952
+10000       new view, 5 report indexes             1.2        980
+100000      old view, 4 report indexes             9.7       8814
+100000      new view, no report indexes          265.0     725143
+100000      new view, 4 report indexes           246.0     633614
+100000      new view, 5 report indexes            11.2       9658
+
+##### new view, 4 report indexes, 100000 events
+===== Q7 rejected scans, one month =====
+
+        SELECT reject_reason, COUNT(*) FROM v_an_events
+        WHERE result = 'REJECTED' AND event_time >= '2026-11-01' AND event_time < '2026-12-01' GROUP BY reject_reason
+
+-> Table scan on <temporary>  (actual time=247..247 rows=4 loops=1)
+    -> Aggregate using temporary table  (actual time=247..247 rows=4 loops=1)
+        -> Table scan on v_an_events  (cost=11946..12039 rows=7239) (actual time=247..247 rows=389 loops=1)
+            -> Materialize  (cost=11946..11946 rows=7239) (actual time=247..247 rows=389 loops=1)
+                -> Nested loop inner join  (cost=11222 rows=7239) (actual time=9.66..10.7 rows=389 loops=1)
+                    -> Inner hash join (no condition)  (cost=7965 rows=14478) (actual time=9.65..9.82 rows=778 loops=1)
+                        -> Covering index scan on g using uq_gates_name  (cost=240e-6 rows=2) (actual time=0.0108..0.0168 rows=2 loops=1)
+                        -> Hash
+                            -> Filter: (e.result = 'REJECTED')  (cost=6515 rows=7239) (actual time=0.076..9.58 rows=389 loops=1)
+                                -> Index range scan on e using ix_events_event_time over ('2026-11-01 00:00:00.000' <= event_time < '2026-12-01 00:00:00.000'), with index condition: ((e.event_time >= TIMESTAMP'2026-11-01 00:00:00') and (e.event_time < TIMESTAMP'2026-12-01 00:00:00'))  (cost=6515 rows=14478) (actual time=0.0568..9.16 rows=8046 loops=1)
+                    -> Filter: (l.gate_id = g.gate_id)  (cost=0.125 rows=0.5) (actual time=872e-6..924e-6 rows=0.5 loops=778)
+                        -> Single-row index lookup on l using PRIMARY (lane_id=e.lane_id)  (cost=0.125 rows=1) (actual time=648e-6..674e-6 rows=1 loops=778)
+                -> Select #3 (subquery in projection; dependent)
+                    -> Limit: 1 row(s)  (cost=160 rows=1) (actual time=0.604..0.604 rows=0 loops=389)
+                        -> Sort: a.changed_at, a.audit_id, limit input to 1 row(s) per chunk  (cost=160 rows=1602) (actual time=0.604..0.604 rows=0 loops=389)
+                            -> Filter: ((a.`action` = 'UPDATE') and (a.`table_name` = 'gate_lanes') and (a.record_id = e.lane_id) and (json_unquote(json_extract(a.old_value,'$.direction')) <> json_unquote(json_extract(a.new_value,'$.direction'))) and (a.changed_at >= e.event_time))  (cost=160 rows=1602) (actual time=0.603..0.603 rows=0 loops=389)
+                                -> Table scan on a  (cost=160 rows=1602) (actual time=0.00157..0.517 rows=1602 loops=389)
+
+##### new view, 5 report indexes, 100000 events
+===== Q7 rejected scans, one month =====
+
+        SELECT reject_reason, COUNT(*) FROM v_an_events
+        WHERE result = 'REJECTED' AND event_time >= '2026-11-01' AND event_time < '2026-12-01' GROUP BY reject_reason
+
+-> Table scan on <temporary>  (actual time=11.1..11.1 rows=4 loops=1)
+    -> Aggregate using temporary table  (actual time=11.1..11.1 rows=4 loops=1)
+        -> Table scan on v_an_events  (cost=11946..12039 rows=7239) (actual time=11..11 rows=389 loops=1)
+            -> Materialize  (cost=11946..11946 rows=7239) (actual time=11..11 rows=389 loops=1)
+                -> Nested loop inner join  (cost=11222 rows=7239) (actual time=9.3..9.88 rows=389 loops=1)
+                    -> Inner hash join (no condition)  (cost=7965 rows=14478) (actual time=9.29..9.34 rows=778 loops=1)
+                        -> Covering index scan on g using uq_gates_name  (cost=240e-6 rows=2) (actual time=0.0082..0.0093 rows=2 loops=1)
+                        -> Hash
+                            -> Filter: (e.result = 'REJECTED')  (cost=6515 rows=7239) (actual time=0.0302..9.24 rows=389 loops=1)
+                                -> Index range scan on e using ix_events_event_time over ('2026-11-01 00:00:00.000' <= event_time < '2026-12-01 00:00:00.000'), with index condition: ((e.event_time >= TIMESTAMP'2026-11-01 00:00:00') and (e.event_time < TIMESTAMP'2026-12-01 00:00:00'))  (cost=6515 rows=14478) (actual time=0.014..8.8 rows=8046 loops=1)
+                    -> Filter: (l.gate_id = g.gate_id)  (cost=0.125 rows=0.5) (actual time=528e-6..584e-6 rows=0.5 loops=778)
+                        -> Single-row index lookup on l using PRIMARY (lane_id=e.lane_id)  (cost=0.125 rows=1) (actual time=388e-6..410e-6 rows=1 loops=778)
+                -> Select #3 (subquery in projection; dependent)
+                    -> Limit: 1 row(s)  (cost=0.283 rows=1) (actual time=0.00199..0.00199 rows=0 loops=389)
+                        -> Sort: a.changed_at, a.audit_id, limit input to 1 row(s) per chunk  (cost=0.283 rows=1) (actual time=0.00189..0.00189 rows=0 loops=389)
+                            -> Filter: (json_unquote(json_extract(a.old_value,'$.direction')) <> json_unquote(json_extract(a.new_value,'$.direction')))  (cost=0.283 rows=1) (actual time=0.00159..0.00159 rows=0 loops=389)
+                                -> Index lookup on a using ix_audit_record_action_time (table_name='gate_lanes', record_id=e.lane_id, action='UPDATE'), with index condition: ((a.`action` = 'UPDATE') and (a.record_id = e.lane_id) and (a.changed_at >= e.event_time))  (cost=0.283 rows=1) (actual time=0.00149..0.00149 rows=0 loops=389)

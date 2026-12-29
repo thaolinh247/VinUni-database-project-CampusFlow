@@ -120,7 +120,7 @@ Authentication & Role-based login (FR16) \\
 \item \textbf{Concurrency.} Different vehicles are processed in parallel; requests for the same vehicle are handled one after another (Section~\ref{sec:concurrency}).
 \item \textbf{Security.} Each role has only the privileges it needs, and full licence plates, raw card identifiers, access codes and passwords never reach the database in plain text; a partly masked plate is stored for display (Section~\ref{sec:security}).
 \item \textbf{Auditability.} Each distinct gate request on a known lane is logged once. A retry returns the previously recorded result, and a request that reuses an existing identifier with different content is refused without a new entry. Administrative changes to reference data, vehicles and permits are recorded; both logs are append-only (Section~\ref{sec:audit}).
-\item \textbf{Performance.} Gate lookups use the unique and plate indexes already in the schema. Four further indexes serve the report queries. They were chosen from the workload, and rows read and execution time were compared before and after, at 10,000 and 100,000 gate events (Section~\ref{sec:testing}).
+\item \textbf{Performance.} Gate lookups use the unique and plate indexes already in the schema. Five further indexes serve the report queries. They were chosen from the workload, and rows read and execution time were compared before and after the first four, at 10,000 and 100,000 gate events (Section~\ref{sec:testing}).
 \item \textbf{Scalability.} A new gate or lane is added as data, without a schema change.
 \item \textbf{Reproducibility.} The whole database can be rebuilt from the scripts and seed data in the repository.
 \end{itemize}
@@ -514,7 +514,7 @@ Analyst & \texttt{v\_an\_sessions} & One row per session: types, gates, dwell ti
 \end{tabular}
 \end{table}
 
-\textbf{Indexes.} Every primary, unique and foreign key has an index. Table~\ref{tab:indexes} lists those that serve the workload directly. The four report indexes are created after the data is loaded, and Section~\ref{sec:testing} measures their effect.
+\textbf{Indexes.} Every primary, unique and foreign key has an index. Table~\ref{tab:indexes} lists those that serve the workload directly. The five report indexes are created after the data is loaded. Section~\ref{sec:testing} measures the effect of the first four; the index on \texttt{audit\_logs} was added later, when the direction of a lane became editable, and is measured separately in \texttt{docs/\allowbreak{}benchmark}.
 
 \begin{table}[htbp]\centering\small
 \caption{Indexes chosen for the workload.}\label{tab:indexes}
@@ -530,6 +530,7 @@ Analyst & \texttt{v\_an\_sessions} & One row per session: types, gates, dwell ti
 \texttt{parking\_sessions} (\texttt{exit\_time}) & Exits by date; sessions still open \\
 \texttt{parking\_sessions} (\texttt{applied\_person\_type\_id}, \texttt{entry\_time}) & Reports by person type and date \\
 \texttt{gate\_events} (\texttt{event\_time}) & Gate requests by date \\
+\texttt{audit\_logs} (\texttt{table\_name}, \texttt{record\_id}, \texttt{action}, \texttt{changed\_at}, \texttt{audit\_id}) & Direction of a lane at the time of a gate request \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -657,7 +658,7 @@ Encryption & Keys, normalization, digests, tampering, key rotation & 12 \\
 
 Each invalid write must fail with the expected MySQL error and constraint, so a misspelled column does not count as a rejection. When two gates submit an entry for the same vehicle at the same moment, exactly one session is opened. The gate simulator sends 10,000 random requests from several threads, with retries and races, then checks the invariants of the final state. With 32 concurrent clients on a machine with two virtual CPUs, 99\% of the gate calls were answered within 0.15~s.
 
-\textbf{Effect of the report indexes.} Eight queries were measured with EXPLAIN ANALYZE on MySQL 8.4.2, before and after adding the indexes of Table~\ref{tab:indexes}. Table~\ref{tab:bench} gives one run at 100,000 gate events. The indexes reduce the rows read by every query limited to one month or to open sessions, and three further runs, each on a rebuilt database, showed the same. Monthly traffic reads the whole history, so its shorter time is not credited to the indexes; without them it read between 449,107 and 520,738 rows, depending on the run. The open-alert list uses none of them.
+\textbf{Effect of the report indexes.} Eight queries were measured with EXPLAIN ANALYZE on MySQL 8.4.2, before and after adding the four report indexes on sessions and gate events (Table~\ref{tab:indexes}). Table~\ref{tab:bench} gives one run at 100,000 gate events. The indexes reduce the rows read by every query limited to one month or to open sessions, and three further runs, each on a rebuilt database, showed the same. Monthly traffic reads the whole history, so its shorter time is not credited to the indexes; without them it read between 449,107 and 520,738 rows, depending on the run. The open-alert list uses none of them.
 
 \begin{table}[htbp]\centering\small
 \caption{Report queries at 100,000 gate events, before and after adding the indexes (MySQL 8.4.2; median of three executions).}\label{tab:bench}
@@ -787,7 +788,7 @@ The statements below create all 17 relations with their keys, checks and generat
 
 \section{View and Index Definitions}\label{sec:viewddl}
 
-The statements below create the ten views (\texttt{sql/views.sql}) and the four report indexes (\texttt{sql/indexes.sql}), with comments removed. All other indexes are declared with the tables in Appendix~\ref{sec:ddl} or created by MySQL for foreign keys.
+The statements below create the ten views (\texttt{sql/views.sql}) and the five report indexes (\texttt{sql/indexes.sql}), with comments removed. All other indexes are declared with the tables in Appendix~\ref{sec:ddl} or created by MySQL for foreign keys.
 
 \begin{multicols}{2}
 \lstinputlisting[basicstyle=\ttfamily\scriptsize,frame=none,aboveskip=0pt,breakindent=12pt]{ddl_views_indexes.sql}

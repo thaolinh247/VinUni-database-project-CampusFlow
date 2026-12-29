@@ -136,7 +136,24 @@ LEFT JOIN gates go ON go.gate_id = lo.gate_id;
 
 CREATE VIEW v_an_events AS
 SELECT e.event_id, e.event_time, g.gate_name,
-  l.lane_name, l.direction AS lane_direction,
+  l.lane_name,
+       COALESCE(
+        (SELECT
+          JSON_UNQUOTE(JSON_EXTRACT(a.old_value,
+          '$.direction'))
+        FROM audit_logs a
+        WHERE a.table_name = 'gate_lanes' AND
+          a.record_id = e.lane_id AND a.action =
+          'UPDATE'
+        AND
+          JSON_UNQUOTE(JSON_EXTRACT(a.old_value,
+          '$.direction')) <>
+        JSON_UNQUOTE(JSON_EXTRACT(a.new_value,
+          '$.direction'))
+        AND a.changed_at >= e.event_time
+        ORDER BY a.changed_at, a.audit_id LIMIT
+          1),
+        l.direction) AS lane_direction,
        e.direction, e.result, e.reject_reason,
          (e.guard_user_id IS NOT NULL) AS
          is_override
@@ -157,6 +174,9 @@ CREATE INDEX ix_sessions_exit_time ON
   parking_sessions (exit_time);
 CREATE INDEX ix_events_event_time ON gate_events
   (event_time);
+CREATE INDEX ix_audit_record_action_time ON
+  audit_logs (table_name, record_id, action,
+  changed_at, audit_id);
 CREATE INDEX ix_sessions_type_entry ON
   parking_sessions (applied_person_type_id,
   entry_time);
