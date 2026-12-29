@@ -175,6 +175,51 @@ def _(c):
 
 
 
+@test('A3 permits and blacklist: filter by plate and state, sort both ways, ignore an unknown sort column')
+def _(c):
+    adm = admin(c)
+    b = browser(account(c, 'ADMIN')[0])
+    plates = [owned_vehicle(c)[0] for _ in range(2)]
+    vids = [q1(c, "SELECT vehicle_id FROM vehicles WHERE plate_hmac = %s", (web.crypto.plate_hmac(web.KEYS, p),))
+            for p in plates]
+    permits = [q1(c, "SELECT permit_id FROM permits WHERE vehicle_id = %s", (v,)) for v in vids]
+    call(c, 'sp_set_permit_status', adm, permits[0], 'SUSPENDED')
+    # SYSDATE(), not NOW(): the test connection runs on a fixed clock, the web app on the real one.
+    ex(c, "INSERT INTO blacklist (vehicle_id, reason, valid_from) VALUES (%s, 'open ban', SYSDATE())", (vids[0],))
+    ex(c, "INSERT INTO blacklist (vehicle_id, reason, valid_from, valid_until) VALUES "
+          "(%s, 'old ban', SYSDATE() - INTERVAL 3 DAY, SYSDATE() - INTERVAL 1 DAY)", (vids[0],))
+    ex(c, "INSERT INTO blacklist (vehicle_id, reason, valid_from) VALUES "
+          "(%s, 'later ban', SYSDATE() + INTERVAL 1 DAY)", (vids[1],))
+
+    def ids(path, **query):
+        r = b.get(path, query_string=query)
+        eq(r.status_code, 200, f'{path} {query}')
+        return [int(x) for x in re.findall(r'data-row-id="(\d+)"', r.text)]
+
+    eq(ids('/admin/permits', plate=plates[0]), [permits[0]], 'permit by plate')
+    eq(ids('/admin/permits', plate=plates[0], status='ACTIVE'), [], 'permit by plate and status')
+    suspended = ids('/admin/permits', status='SUSPENDED')
+    check(permits[0] in suspended and permits[1] not in suspended, 'permit by status')
+
+    bans = {r[1]: r[0] for r in q(c, "SELECT blacklist_id, reason FROM blacklist WHERE vehicle_id IN (%s, %s)", vids)}
+    eq(sorted(ids('/admin/blacklist', plate=plates[0])), sorted([bans['open ban'], bans['old ban']]), 'bans by plate')
+    for state, reason in (('current', 'open ban'), ('ended', 'old ban'), ('scheduled', 'later ban')):
+        found = ids('/admin/blacklist', state=state)
+        check(set(found) & set(bans.values()) == {bans[reason]}, f'{state} bans')
+
+    for path, columns in (('/admin/permits', ('id', 'plate', 'owner', 'from', 'until', 'status')),
+                          ('/admin/blacklist', ('id', 'plate', 'reason', 'from', 'until'))):
+        for col in columns:
+            for direction in ('asc', 'desc'):
+                ids(path, sort=col, dir=direction)
+        up, down = ids(path, sort='id', dir='asc'), ids(path, sort='id', dir='desc')
+        check(up == sorted(up) and down == sorted(down, reverse=True), f'{path} sorted by id')
+        last = ids(path, plate=plates[0], sort='until', dir='desc')[0]
+        check(last in (permits[0], bans['open ban']), f'{path}: no end date sorts as the latest')
+        eq(ids(path, sort='1; DROP TABLE permits'), down, f'{path} unknown sort column -> newest first')
+        check('Invalid plate format' in b.get(path, query_string={'plate': '???'}).text, f'{path} bad plate')
+
+
 @test('P1 policy creation, validation, immutability, and deletion safeguards')
 def _(c):
     username, _person_id = account(c, 'ADMIN')
@@ -379,7 +424,7 @@ def _(c):
 
         confirm = b.get(f'/admin/gates/{gate_b}/lanes/{lane_b}/deactivate')
         check(f'{existing_inside + 1} vehicle(s) inside campus' in confirm.text
-              and 'Another Gate has an active OUT lane' in confirm.text,
+              and 'Another OUT lane is open' in confirm.text,
               'occupancy and alternate exit warning')
         b.post(f'/admin/gates/{gate_b}/lanes/{lane_b}/deactivate', data={}, follow_redirects=True)
         eq(q1(c, "SELECT status FROM gate_lanes WHERE lane_id = %s", (lane_b,)), 'ACTIVE',
@@ -388,7 +433,7 @@ def _(c):
                       data={'confirmed': 'yes'}, follow_redirects=True)
         check(f'Lane {lane_b} deactivated' in done.text, 'confirmed deactivation allowed')
         blocked = b.get(f'/admin/gates/{gate_a}/lanes/{lane_a}/deactivate', follow_redirects=True)
-        check('no other Gate has an active OUT lane' in blocked.text, 'last active OUT lane protected')
+        check('no other OUT lane is open' in blocked.text, 'last active OUT lane protected')
         eq(q1(c, "SELECT status FROM gate_lanes WHERE lane_id = %s", (lane_a,)), 'ACTIVE',
            'blocked lane remains active')
         page = b.get('/admin/gates').text
@@ -399,6 +444,20 @@ def _(c):
         check('Cannot change this OUT lane to IN' in turned.text, 'last active OUT lane cannot become IN')
         eq(q1(c, "SELECT direction FROM gate_lanes WHERE lane_id = %s", (lane_a,)), 'OUT',
            'blocked lane keeps its direction')
+
+        # An OUT lane of a closed gate is no way out (the exit procedure answers GATE_INACTIVE).
+        ex(c, "UPDATE gate_lanes SET status = 'ACTIVE' WHERE lane_id = %s", (lane_b,))
+        ex(c, "UPDATE gates SET status = 'INACTIVE' WHERE gate_id = %s", (gate_b,))
+        b.post(f'/admin/gates/{gate_a}/lanes/{lane_a}/deactivate', data={'confirmed': 'yes'})
+        b.post(f'/admin/gates/{gate_a}/lanes/{lane_a}/direction', data={'direction': 'IN'})
+        eq(q(c, "SELECT direction, status FROM gate_lanes WHERE lane_id = %s", (lane_a,)), [('OUT', 'ACTIVE')],
+           'an OUT lane of a closed gate does not count')
+
+        # A second OUT lane of the same gate is a way out.
+        b.post(f'/admin/gates/{gate_a}/lanes', data={'lane_name': 'OUT-2', 'direction': 'OUT'})
+        done = b.post(f'/admin/gates/{gate_a}/lanes/{lane_a}/deactivate',
+                      data={'confirmed': 'yes'}, follow_redirects=True)
+        check(f'Lane {lane_a} deactivated' in done.text, 'another OUT lane of the same gate counts')
     finally:
         for gate_id in gate_ids:
             ex(c, "UPDATE gate_lanes SET status = 'INACTIVE' WHERE gate_id = %s", (gate_id,))

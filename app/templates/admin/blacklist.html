@@ -15,21 +15,40 @@
   <div class="col-md-2"><button class="btn btn-danger w-100">Ban vehicle</button></div>
 </form>
 
+<form method="get" class="row g-2 mb-3" aria-label="Filter bans">
+  <div class="col-md-4"><input class="form-control" name="plate" value="{{ plate_q }}" placeholder="Exact plate, e.g. 29X1-000.01" aria-label="Exact plate"></div>
+  <div class="col-md-3">
+    <select class="form-select" name="state" aria-label="State">
+      <option value="">All bans</option>
+      <option value="current" {{ 'selected' if state_q == 'current' }}>In force</option>
+      <option value="scheduled" {{ 'selected' if state_q == 'scheduled' }}>Not started</option>
+      <option value="ended" {{ 'selected' if state_q == 'ended' }}>Ended</option>
+    </select>
+  </div>
+  <input type="hidden" name="sort" value="{{ sort_q }}">
+  <input type="hidden" name="dir" value="{{ dir_q }}">
+  <div class="col-md-3 d-flex gap-2">
+    <button class="btn btn-outline-secondary flex-fill">Filter</button>
+    <a class="btn btn-link" href="{{ url_for('admin_blacklist') }}">Reset</a>
+  </div>
+</form>
+
 <div class="cf-table-wrap"><table class="table">
   <thead>
-    <tr><th>ID</th><th>Plate</th><th>Reason</th><th>From</th><th>Until</th><th></th></tr>
+    <tr><th>{{ ui.sort_link('admin_blacklist', {'plate': plate_q, 'state': state_q}, 'id', 'ID', sort_q, dir_q) }}</th><th>{{ ui.sort_link('admin_blacklist', {'plate': plate_q, 'state': state_q}, 'plate', 'Plate', sort_q, dir_q) }}</th><th>{{ ui.sort_link('admin_blacklist', {'plate': plate_q, 'state': state_q}, 'reason', 'Reason', sort_q, dir_q) }}</th><th>{{ ui.sort_link('admin_blacklist', {'plate': plate_q, 'state': state_q}, 'from', 'From', sort_q, dir_q) }}</th><th>{{ ui.sort_link('admin_blacklist', {'plate': plate_q, 'state': state_q}, 'until', 'Until', sort_q, dir_q) }}</th><th></th></tr>
   </thead>
   <tbody>
   {% for b in bans %}
-    <tr><td>{{ b.blacklist_id }}</td><td>{{ ui.plate(b.plate_masked) }}</td><td>{{ b.reason }}</td>
+    <tr data-row-id="{{ b.blacklist_id }}"><td>{{ b.blacklist_id }}</td><td>{{ ui.plate(b.plate_masked) }}</td><td>{{ b.reason }}</td>
         <td>{{ ui.when(b.valid_from) }}</td><td>{{ ui.when(b.valid_until, 'permanent') }}</td>
         <td>{% if not b.valid_until or b.valid_until > now %}
           <form method="post" action="{{ url_for('admin_lift_ban', bid=b.blacklist_id) }}">
             <button class="btn btn-sm btn-outline-secondary">Lift</button>
           </form>
         {% endif %}</td></tr>
-  {% else %}<tr><td colspan="6" class="text-muted">No bans</td></tr>
+  {% else %}<tr><td colspan="6" class="text-muted">No bans found</td></tr>
   {% endfor %}
   </tbody>
 </table></div>
+{{ ui.limit_note(bans) }}
 {% endblock %}

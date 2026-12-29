@@ -3,9 +3,9 @@
 <h1 class="cf-page-title mb-3">Deactivate lane</h1>
 <p><strong>{{ lane.lane_name }}</strong> ({{ lane.direction }})</p>
 {% if lane.direction == 'OUT' %}
-  <div class="alert {% if needs_confirmation %}alert-warning{% else %}alert-secondary{% endif %}" role="alert">
+  <div class="alert {% if inside_count %}alert-warning{% else %}alert-secondary{% endif %}" role="alert">
     There are currently {{ inside_count }} vehicle(s) inside campus.
-    {% if needs_confirmation %}Another Gate has an active OUT lane. Confirm to deactivate this lane.{% else %}No other Gate has an active OUT lane.{% endif %}
+    {% if has_other_out %}Another OUT lane is open. Confirm to deactivate this lane.{% else %}No other OUT lane is open: vehicles that enter later cannot leave until one is opened.{% endif %}
   </div>
 {% else %}<div class="alert alert-warning">Confirm deactivation of this IN lane.</div>{% endif %}
 <form method="post">

@@ -22,13 +22,31 @@
   <div class="col-md-2"><button class="btn btn-primary w-100">Issue permit</button></div>
 </form>
 
+<form method="get" class="row g-2 mb-3" aria-label="Filter permits">
+  <div class="col-md-4"><input class="form-control" name="plate" value="{{ plate_q }}" placeholder="Exact plate, e.g. 29X1-000.01" aria-label="Exact plate"></div>
+  <div class="col-md-3">
+    <select class="form-select" name="status" aria-label="Status">
+      <option value="">All statuses</option>
+      <option value="ACTIVE" {{ 'selected' if status_q == 'ACTIVE' }}>Active</option>
+      <option value="SUSPENDED" {{ 'selected' if status_q == 'SUSPENDED' }}>Suspended</option>
+      <option value="REVOKED" {{ 'selected' if status_q == 'REVOKED' }}>Revoked</option>
+    </select>
+  </div>
+  <input type="hidden" name="sort" value="{{ sort_q }}">
+  <input type="hidden" name="dir" value="{{ dir_q }}">
+  <div class="col-md-3 d-flex gap-2">
+    <button class="btn btn-outline-secondary flex-fill">Filter</button>
+    <a class="btn btn-link" href="{{ url_for('admin_permits') }}">Reset</a>
+  </div>
+</form>
+
 <div class="cf-table-wrap"><table class="table">
   <thead>
-    <tr><th>ID</th><th>Vehicle</th><th>Owner</th><th>From</th><th>Until</th><th>Status</th><th>Change status</th></tr>
+    <tr><th>{{ ui.sort_link('admin_permits', {'plate': plate_q, 'status': status_q}, 'id', 'ID', sort_q, dir_q) }}</th><th>{{ ui.sort_link('admin_permits', {'plate': plate_q, 'status': status_q}, 'plate', 'Vehicle', sort_q, dir_q) }}</th><th>{{ ui.sort_link('admin_permits', {'plate': plate_q, 'status': status_q}, 'owner', 'Owner', sort_q, dir_q) }}</th><th>{{ ui.sort_link('admin_permits', {'plate': plate_q, 'status': status_q}, 'from', 'From', sort_q, dir_q) }}</th><th>{{ ui.sort_link('admin_permits', {'plate': plate_q, 'status': status_q}, 'until', 'Until', sort_q, dir_q) }}</th><th>{{ ui.sort_link('admin_permits', {'plate': plate_q, 'status': status_q}, 'status', 'Status', sort_q, dir_q) }}</th><th>Change status</th></tr>
   </thead>
   <tbody>
   {% for p in permits %}
-    <tr>
+    <tr data-row-id="{{ p.permit_id }}">
       <td>{{ p.permit_id }}</td>
       <td>{{ ui.plate(p.plate_masked) }}</td>
       <td>{{ p.owner_name or '' }}</td>
@@ -46,7 +64,10 @@
         </form>
       </td>
     </tr>
+  {% else %}
+    <tr><td colspan="7" class="text-muted">No permits found</td></tr>
   {% endfor %}
   </tbody>
 </table></div>
+{{ ui.limit_note(permits) }}
 {% endblock %}
