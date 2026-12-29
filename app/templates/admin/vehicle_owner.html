@@ -1,17 +1,17 @@
 {% extends "base.html" %}
 {% block content %}
-<h4 class="mb-3">Vehicle {{ v.plate_masked }} (#{{ v.vehicle_id }})</h4>
+<div class="cf-page-header"><h1 class="cf-page-title">Vehicle {{ v.plate_masked }} (#{{ v.vehicle_id }})</h1></div>
 
 <p>Current owner:
   {% if v.owner_person_id %}#{{ v.owner_person_id }}{% else %}none (guest vehicle){% endif %}
 </p>
 
-<form method="post" class="bg-white p-3 border rounded" style="max-width: 480px;">
+<form method="post" class="cf-panel is-action" style="max-width: 480px;">
   <label class="form-label">New owner</label>
   <select class="form-select mb-3" name="person_id" required>
     {% for p in people %}<option value="{{ p.person_id }}">{{ p.full_name }} (#{{ p.person_id }})</option>{% endfor %}
   </select>
-  <button class="btn btn-warning">
+  <button class="btn btn-primary">
     {% if v.owner_person_id %}Transfer ownership (old row becomes RETIRED){% else %}Assign owner{% endif %}
   </button>
   <a class="btn btn-link" href="{{ url_for('admin_vehicles') }}">Back</a>

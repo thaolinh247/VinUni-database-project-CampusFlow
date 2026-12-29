@@ -1,26 +1,27 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block content %}
-<div class="d-flex justify-content-between align-items-center mb-3">
-  <h4 class="mb-0">My vehicles</h4>
-  <a class="btn btn-primary btn-sm" href="{{ url_for('owner_codes') }}">Manage access codes</a>
+<div class="cf-page-header">
+  <h1 class="cf-page-title">My vehicles</h1>
+  <a class="btn btn-primary" href="{{ url_for('owner_codes') }}">Manage access codes</a>
 </div>
 {% if vehicles %}
-<table class="table table-bordered table-sm bg-white">
-  <thead class="table-light">
+<div class="cf-table-wrap"><table class="table">
+  <thead>
     <tr><th>Plate</th><th>Type</th><th>Permit</th><th>Valid</th><th>On campus</th></tr>
   </thead>
   <tbody>
   {% for v in vehicles %}
     <tr>
-      <td>{{ v.plate_masked }}</td>
+      <td>{{ ui.plate(v.plate_masked) }}</td>
       <td>{{ v.vehicle_type }}</td>
-      <td>{% if v.permit_id %}{{ v.permit_status }}{% else %}<span class="text-muted">None</span>{% endif %}</td>
-      <td>{% if v.permit_id %}{{ v.valid_from }} to {{ v.valid_until or 'no end date' }}{% endif %}</td>
+      <td>{% if v.permit_id %}{{ ui.status(v.permit_status) }}{% else %}<span class="text-muted">None</span>{% endif %}</td>
+      <td>{% if v.permit_id %}{{ ui.when(v.valid_from) }} to {{ ui.when(v.valid_until, 'no end date') }}{% endif %}</td>
       <td>{% if v.on_campus %}Yes{% else %}No{% endif %}</td>
     </tr>
   {% endfor %}
   </tbody>
-</table>
+</table></div>
 {% else %}
 <p class="text-muted">You have no vehicles.</p>
 {% endif %}

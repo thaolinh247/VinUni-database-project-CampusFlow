@@ -1,19 +1,19 @@
 {% extends "base.html" %}
 {% block content %}
-<h4 class="mb-3">Edit person #{{ p.person_id }}</h4>
+<div class="cf-page-header"><h1 class="cf-page-title">Edit person #{{ p.person_id }}</h1></div>
 
-<form method="post" class="bg-white p-3 border rounded" style="max-width: 480px;">
+<form method="post" class="cf-panel is-action" style="max-width: 480px;">
   <label class="form-label">Full name</label>
-  <input class="form-control mb-2" name="full_name" value="{{ p.full_name }}" required>
+  <input class="form-control mb-3" name="full_name" value="{{ p.full_name }}" required>
 
   <label class="form-label">Email</label>
-  <input class="form-control mb-2" name="email" type="email" value="{{ p.email }}" required>
+  <input class="form-control mb-3" name="email" type="email" value="{{ p.email }}" required>
 
   <label class="form-label">New phone number (leave empty to keep the current one)</label>
-  <input class="form-control mb-2" name="phone">
+  <input class="form-control mb-3" name="phone">
 
   <label class="form-label">Person type</label>
-  <select class="form-select mb-2" name="person_type_id">
+  <select class="form-select mb-3" name="person_type_id">
     {% for t in types %}
       <option value="{{ t.person_type_id }}" {% if t.person_type_id == p.person_type_id %}selected{% endif %}>{{ t.name }}</option>
     {% endfor %}

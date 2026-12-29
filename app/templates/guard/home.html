@@ -1,19 +1,20 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block content %}
-<div class="d-flex justify-content-between align-items-center mb-3">
-  <h4 class="mb-0">Gate</h4>
+<div class="cf-page-header">
+  <h1 class="cf-page-title">Gate</h1>
   <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('guard_home') }}">Refresh</a>
 </div>
 
 {% if result %}
-<div class="p-3 mb-3 rounded border {{ 'bg-primary text-white' if result.accepted else 'bg-white border-dark border-2' }}" role="status">
+<div class="cf-verdict {{ 'is-accepted' if result.accepted }}" role="status">
   {% if result.error %}
     <strong>Could not send.</strong> {{ result.error }}
   {% elif result.accepted %}
-    <strong class="fs-5">{{ 'ENTER' if result.entering else 'EXIT' }} ALLOWED</strong> &nbsp;{{ result.plate }}
+    <strong class="cf-verdict-word">{{ 'ENTER' if result.entering else 'EXIT' }} ALLOWED</strong>{{ ui.plate(result.plate) }}
     {% if result.override %}(opened by hand, logged as an alert){% endif %}
   {% else %}
-    <strong class="fs-5">{{ 'ENTRY' if result.entering else 'EXIT' }} DENIED</strong> &nbsp;{{ result.plate }}
+    <strong class="cf-verdict-word">{{ 'ENTRY' if result.entering else 'EXIT' }} DENIED</strong>{{ ui.plate(result.plate) }}
     <div>{{ result.text }} <span class="text-muted small">{{ result.reason }}</span></div>
   {% endif %}
 </div>
@@ -21,26 +22,26 @@
 
 <div class="row g-3 mb-4">
   <div class="col-lg-6">
-    <div class="bg-white p-3 border rounded h-100">
-      <h6>Scan vehicle</h6>
+    <div class="cf-panel is-action h-100">
+      <h2 class="cf-panel-title">Scan vehicle</h2>
       <form method="post" action="{{ url_for('guard_gate') }}" class="row g-2">
         <input type="hidden" name="request_id" value="{{ request_id }}">
         <div class="col-sm-6">
-          <label class="form-label small mb-1" for="lane">Lane</label>
+          <label class="form-label" for="lane">Lane</label>
           <select class="form-select" id="lane" name="lane_id">
             {% for l in lanes %}<option value="{{ l.lane_id }}" {{ 'selected' if l.lane_id|string == form.lane_id }}>{{ 'IN' if l.direction == 'IN' else 'OUT' }}: {{ l.gate_name }} / {{ l.lane_name }}</option>{% endfor %}
           </select>
         </div>
         <div class="col-sm-6">
-          <label class="form-label small mb-1" for="plate">Plate</label>
+          <label class="form-label" for="plate">Plate</label>
           <input class="form-control" id="plate" name="plate" value="{{ form.plate or '' }}" maxlength="20" autocomplete="off" required autofocus>
         </div>
         <div class="col-sm-6">
-          <label class="form-label small mb-1" for="card">Card UID</label>
+          <label class="form-label" for="card">Card UID</label>
           <input class="form-control" id="card" name="card" autocomplete="off">
         </div>
         <div class="col-sm-6">
-          <label class="form-label small mb-1" for="code">QR code</label>
+          <label class="form-label" for="code">QR code</label>
           <input class="form-control" id="code" name="code" autocomplete="off">
         </div>
         <div class="col-12"><button class="btn btn-primary w-100" name="action" value="scan">Scan</button></div>
@@ -50,7 +51,7 @@
             <summary class="small">Open by hand</summary>
             <div class="input-group mt-2">
               <input class="form-control" name="reason" maxlength="255" placeholder="Reason, e.g. forgot card, papers checked" aria-label="Reason">
-              <button class="btn btn-outline-dark" name="action" value="override">Open</button>
+              <button class="btn btn-outline-secondary" name="action" value="override">Open</button>
             </div>
             <div class="form-text">Always logged with your account name. On entry the vehicle still needs a valid permit.</div>
           </details>
@@ -60,35 +61,35 @@
   </div>
 
   <div class="col-lg-6">
-    <div class="bg-white p-3 border rounded h-100">
-      <h6>Issue guest pass</h6>
+    <div class="cf-panel h-100">
+      <h2 class="cf-panel-title">Issue guest pass</h2>
       <form method="post" action="{{ url_for('guard_guest') }}" class="row g-2">
         <div class="col-sm-6">
-          <label class="form-label small mb-1" for="g_plate">Plate</label>
+          <label class="form-label" for="g_plate">Plate</label>
           <input class="form-control" id="g_plate" name="plate" maxlength="20" autocomplete="off" required>
         </div>
         <div class="col-sm-6">
-          <label class="form-label small mb-1" for="g_name">Visitor name</label>
+          <label class="form-label" for="g_name">Visitor name</label>
           <input class="form-control" id="g_name" name="visitor_name" maxlength="100" autocomplete="off" required>
         </div>
         <div class="col-sm-6">
-          <label class="form-label small mb-1" for="g_vtype">Vehicle type</label>
+          <label class="form-label" for="g_vtype">Vehicle type</label>
           <select class="form-select" id="g_vtype" name="vehicle_type_id">
             {% for t in vtypes %}<option value="{{ t.vehicle_type_id }}">{{ t.name }}</option>{% endfor %}
           </select>
         </div>
         <div class="col-sm-6">
-          <label class="form-label small mb-1" for="g_type">Visitor type</label>
+          <label class="form-label" for="g_type">Visitor type</label>
           <select class="form-select" id="g_type" name="person_type_id">
             {% for t in gtypes %}<option value="{{ t.person_type_id }}">{{ t.name }}</option>{% endfor %}
           </select>
         </div>
         <div class="col-sm-6">
-          <label class="form-label small mb-1" for="g_phone">Phone (optional)</label>
+          <label class="form-label" for="g_phone">Phone (optional)</label>
           <input class="form-control" id="g_phone" name="phone" autocomplete="off">
         </div>
         <div class="col-sm-6">
-          <label class="form-label small mb-1" for="g_until">Valid until</label>
+          <label class="form-label" for="g_until">Valid until</label>
           <input class="form-control" id="g_until" type="datetime-local" name="valid_until" value="{{ default_until }}" required>
         </div>
         <div class="col-12"><button class="btn btn-outline-primary w-100">Issue pass</button></div>
@@ -97,13 +98,13 @@
   </div>
 </div>
 
-<h6>Open alerts ({{ alerts|length }})</h6>
-<div class="table-responsive mb-4">
-<table class="table table-sm bg-white border align-middle">
-  <thead class="table-light"><tr><th>Type</th><th>Plate</th><th>Time</th><th></th></tr></thead>
+<h2 class="cf-section-title">Open alerts ({{ alerts|length }})</h2>
+<div class="cf-table-wrap is-long">
+<table class="table">
+  <thead><tr><th>Type</th><th>Plate</th><th>Time</th><th></th></tr></thead>
   <tbody>
   {% for a in alerts %}
-    <tr><td>{{ a.alert_type }}</td><td>{{ a.plate_masked or '' }}</td><td>{{ a.created_at.strftime('%H:%M:%S %d/%m') }}</td>
+    <tr><td>{{ a.alert_type }}</td><td>{{ ui.plate(a.plate_masked) }}</td><td>{{ a.created_at.strftime('%H:%M:%S %d/%m') }}</td>
         <td class="text-end"><form method="post" action="{{ url_for('guard_resolve', aid=a.alert_id) }}">
               <button class="btn btn-sm btn-outline-primary">Mark resolved</button></form></td></tr>
   {% else %}<tr><td colspan="4" class="text-muted">None</td></tr>
@@ -112,13 +113,13 @@
 </table>
 </div>
 
-<h6>Vehicles on campus ({{ sessions|length }})</h6>
-<div class="table-responsive mb-4">
-<table class="table table-sm bg-white border">
-  <thead class="table-light"><tr><th>Plate</th><th>Vehicle type</th><th>Visitor type</th><th>Entered by</th><th>Entry gate</th><th>Time on campus</th></tr></thead>
+<h2 class="cf-section-title">Vehicles on campus ({{ sessions|length }})</h2>
+<div class="cf-table-wrap is-long">
+<table class="table">
+  <thead><tr><th>Plate</th><th>Vehicle type</th><th>Visitor type</th><th>Entered by</th><th>Entry gate</th><th>Time on campus</th></tr></thead>
   <tbody>
   {% for s in sessions %}
-    <tr><td>{{ s.plate_masked }}</td><td>{{ s.vehicle_type }}</td><td>{{ s.person_type }}</td><td>{{ s.credential }}</td>
+    <tr><td>{{ ui.plate(s.plate_masked) }}</td><td>{{ s.vehicle_type }}</td><td>{{ s.person_type }}</td><td>{{ s.credential }}</td>
         <td>{{ s.entry_gate }}</td>
         <td>{{ s.minutes_on_campus }} min{% if s.max_dwell_minutes %} / {{ s.max_dwell_minutes }}{% endif %}
             {% if s.overstaying %}<span class="badge text-bg-dark">Overstay</span>{% endif %}</td></tr>
@@ -128,13 +129,13 @@
 </table>
 </div>
 
-<h6>Active guest passes</h6>
-<div class="table-responsive mb-4">
-<table class="table table-sm bg-white border">
-  <thead class="table-light"><tr><th>Plate</th><th>Visitor</th><th>Type</th><th>Valid until</th><th>On campus</th></tr></thead>
+<h2 class="cf-section-title">Active guest passes</h2>
+<div class="cf-table-wrap">
+<table class="table">
+  <thead><tr><th>Plate</th><th>Visitor</th><th>Type</th><th>Valid until</th><th>On campus</th></tr></thead>
   <tbody>
   {% for g in passes %}
-    <tr><td>{{ g.plate_masked }}</td><td>{{ g.visitor_name }}</td><td>{{ g.person_type }}</td>
+    <tr><td>{{ ui.plate(g.plate_masked) }}</td><td>{{ g.visitor_name }}</td><td>{{ g.person_type }}</td>
         <td>{{ g.valid_until.strftime('%H:%M %d/%m') }}</td><td>{{ 'Yes' if g.on_campus else 'No' }}</td></tr>
   {% else %}<tr><td colspan="5" class="text-muted">None</td></tr>
   {% endfor %}
@@ -142,15 +143,15 @@
 </table>
 </div>
 
-<h6>Last 20 scans</h6>
-<div class="table-responsive">
-<table class="table table-sm bg-white border">
-  <thead class="table-light"><tr><th>Time</th><th>Gate</th><th>Plate</th><th>Direction</th><th>Result</th></tr></thead>
+<h2 class="cf-section-title">Last 20 scans</h2>
+<div class="cf-table-wrap">
+<table class="table">
+  <thead><tr><th>Time</th><th>Gate</th><th>Plate</th><th>Direction</th><th>Result</th></tr></thead>
   <tbody>
   {% for e in events %}
-    <tr><td>{{ e.event_time.strftime('%H:%M:%S') }}</td><td>{{ e.gate_name }} / {{ e.lane_name }}</td><td>{{ e.plate_masked or '' }}</td>
+    <tr><td>{{ e.event_time.strftime('%H:%M:%S') }}</td><td>{{ e.gate_name }} / {{ e.lane_name }}</td><td>{{ ui.plate(e.plate_masked) }}</td>
         <td>{{ 'In' if e.direction == 'IN' else 'Out' }}</td>
-        <td>{% if e.result == 'ACCEPTED' %}Allowed{% else %}Denied: {{ reasons.get(e.reject_reason, e.reject_reason) }}{% endif %}
+        <td>{% if e.result == 'ACCEPTED' %}<span class="cf-status is-on">Allowed</span>{% else %}<span class="cf-status is-stop">Denied: {{ reasons.get(e.reject_reason, e.reject_reason) }}</span>{% endif %}
             {% if e.is_override %}<span class="text-muted small">(by hand: {{ e.override_reason }})</span>{% endif %}</td></tr>
   {% else %}<tr><td colspan="5" class="text-muted">None</td></tr>
   {% endfor %}

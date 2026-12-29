@@ -1,10 +1,11 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block content %}
-<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
-  <div><h4 class="mb-1">Policy Management</h4><p class="text-muted mb-0">Rule fields are read only after creation. Create a replacement, then deactivate the old policy manually.</p></div>
+<div class="cf-page-header">
+  <div><h1 class="cf-page-title">Policy Management</h1><p class="cf-page-subtitle">Rule fields are read only after creation. Create a replacement, then deactivate the old policy manually.</p></div>
   <a class="btn btn-primary" href="{{ url_for('admin_policy_create') }}">Create policy</a>
 </div>
-<form method="get" class="row g-2 mb-3 bg-white p-3 border rounded">
+<form method="get" class="cf-panel row g-2 mx-0 mb-3">
   <div class="col-6 col-md-2"><label class="form-label">Policy ID</label><input class="form-control" type="number" min="1" name="policy_id" value="{{ policy_id_q }}"></div>
   <div class="col-6 col-md-2"><label class="form-label">Person type</label><select class="form-select" name="person_type_id"><option value="">All</option>{% for x in person_types %}<option value="{{ x.person_type_id }}" {{ 'selected' if person_type_q == x.person_type_id|string }}>{{ x.name }}</option>{% endfor %}</select></div>
   <div class="col-6 col-md-2"><label class="form-label">Vehicle type</label><select class="form-select" name="vehicle_type_id"><option value="">All</option>{% for x in vehicle_types %}<option value="{{ x.vehicle_type_id }}" {{ 'selected' if vehicle_type_q == x.vehicle_type_id|string }}>{{ x.name }}</option>{% endfor %}</select></div>
@@ -14,10 +15,10 @@
   <div class="col-md-9"><label class="form-label">Sort</label><select class="form-select" name="sort"><option value="priority" {{ 'selected' if sort_q == 'priority' }}>Priority (highest first), then ID</option><option value="id" {{ 'selected' if sort_q == 'id' }}>Policy ID (lowest first)</option><option value="gate" {{ 'selected' if sort_q == 'gate' }}>Gate (global first)</option></select></div>
   <div class="col-md-3 d-flex align-items-end gap-2"><button class="btn btn-outline-primary flex-grow-1">Apply filters</button><a class="btn btn-link" href="{{ url_for('admin_policies') }}">Reset</a></div>
 </form>
-<div class="table-responsive bg-white border rounded"><table class="table table-sm table-hover align-middle mb-0">
-<thead class="table-light"><tr><th>ID</th><th>Person type</th><th>Vehicle type</th><th>Gate</th><th>Time</th><th>Action</th><th>Priority</th><th>Max dwell</th><th>Status</th><th>Actions</th></tr></thead><tbody>
-{% for p in policies %}<tr data-policy-id="{{ p.policy_id }}"><td>{{ p.policy_id }}</td><td>{{ p.person_type_name or 'Any' }}</td><td>{{ p.vehicle_type_name or 'Any' }}</td><td>{{ p.gate_name or 'Global' }}</td><td>{% if p.time_from %}{{ p.time_from }}-{{ p.time_to }}{% else %}All day{% endif %}</td><td>{{ p.action }}</td><td>{{ p.priority }}</td><td>{{ p.max_dwell_minutes if p.max_dwell_minutes is not none else 'No limit' }}</td><td>{{ p.status }}</td><td class="text-nowrap">
-{% if p.status == 'ACTIVE' %}<a class="btn btn-sm btn-outline-warning" href="{{ url_for('admin_policy_deactivate', policy_id=p.policy_id) }}">Deactivate</a>{% endif %}
+<div class="cf-table-wrap"><table class="table">
+<thead><tr><th>ID</th><th>Person type</th><th>Vehicle type</th><th>Gate</th><th>Time</th><th>Action</th><th>Priority</th><th>Max dwell</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+{% for p in policies %}<tr data-policy-id="{{ p.policy_id }}"><td>{{ p.policy_id }}</td><td>{{ p.person_type_name or 'Any' }}</td><td>{{ p.vehicle_type_name or 'Any' }}</td><td>{{ p.gate_name or 'Global' }}</td><td>{% if p.time_from %}{{ p.time_from }}-{{ p.time_to }}{% else %}All day{% endif %}</td><td>{{ p.action|capitalize }}</td><td>{{ p.priority }}</td><td>{{ p.max_dwell_minutes if p.max_dwell_minutes is not none else 'No limit' }}</td><td>{{ ui.status(p.status) }}</td><td class="text-nowrap">
+{% if p.status == 'ACTIVE' %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('admin_policy_deactivate', policy_id=p.policy_id) }}">Deactivate</a>{% endif %}
 {% if p.is_used %}<button class="btn btn-sm btn-outline-secondary" type="button" disabled title="Used by a parking session">Delete</button><div class="small text-muted">Has session history</div>{% else %}<a class="btn btn-sm btn-outline-danger" href="{{ url_for('admin_policy_delete', policy_id=p.policy_id) }}">Delete</a>{% endif %}
 </td></tr>{% else %}<tr><td colspan="10" class="text-muted p-3">No policies match these filters.</td></tr>{% endfor %}
 </tbody></table></div>

@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
-<h1 class="h3">Deactivate lane</h1>
+<h1 class="cf-page-title mb-3">Deactivate lane</h1>
 <p><strong>{{ lane.lane_name }}</strong> ({{ lane.direction }})</p>
 {% if lane.direction == 'OUT' %}
   <div class="alert {% if needs_confirmation %}alert-warning{% else %}alert-secondary{% endif %}" role="alert">
