@@ -207,14 +207,21 @@ def admin_plate_search():
     return redirect(url_for(endpoint, **query))
 
 
+def read_id(name):
+    """Whole number from ?name=, or None if missing or malformed. Only ASCII digits, at most 10 (the
+    largest id has 10): str.isdigit() also accepts characters such as \u00b2, and int() refuses very
+    long text, so both would end in an error page."""
+    text = request.args.get(name, "").strip()
+    return int(text) if re.fullmatch(r"[0-9]{1,10}", text) else None
+
+
 def plate_filter(cur):
     """(vehicle id for the links, masked plate, SQL condition, arguments) from ?vehicle=.
     Matches every row with the same plate, so a sold vehicle keeps its history. An id that is
     wrong or unknown gives an empty list, never the full one."""
-    raw = request.args.get("vehicle", "").strip()
-    if not raw:
+    if not request.args.get("vehicle", "").strip():
         return "", "", "", []
-    vid = int(raw) if raw.isdecimal() else 0
+    vid = read_id("vehicle") or 0
     cur.execute("SELECT plate_hmac, plate_masked FROM vehicles WHERE vehicle_id = %s", (vid,))
     row = cur.fetchone()
     if row is None:
@@ -227,8 +234,7 @@ def fetch_page(cur, columns, source, order, args):
     cur.execute(f"SELECT COUNT(*) AS n {source}", args)
     total = cur.fetchone()["n"]
     pages = max(1, -(-total // PAGE_SIZE))
-    raw = request.args.get("page", "")
-    page = min(max(int(raw), 1), pages) if raw.isdecimal() and len(raw) < 10 else 1
+    page = min(read_id("page") or 1, pages)
     start = (page - 1) * PAGE_SIZE
     cur.execute(f"SELECT {columns} {source} ORDER BY {order} LIMIT %s OFFSET %s", [*args, PAGE_SIZE, start])
     rows = cur.fetchall()
@@ -269,7 +275,8 @@ def admin_persons():
     # Search, filter and sort. Sort columns come from a whitelist, never from the request.
     q = " ".join(request.args.get("q", "").split())[:100]
     status_q = request.args.get("status", "")
-    type_q = request.args.get("person_type_id", "")
+    type_id = read_id("person_type_id")
+    type_q = "" if type_id is None else str(type_id)
     sort_q = request.args.get("sort", "id")
     dir_q = "desc" if request.args.get("dir") == "desc" else "asc"
     sort_cols = {"id": "p.person_id", "name": "p.full_name", "email": "p.email",
@@ -288,9 +295,9 @@ def admin_persons():
     if status_q in ("ACTIVE", "INACTIVE"):
         sql += " AND p.status = %s"
         args.append(status_q)
-    if type_q.isdigit():
+    if type_id is not None:
         sql += " AND p.person_type_id = %s"
-        args.append(int(type_q))
+        args.append(type_id)
     sql += f" ORDER BY {order} {'DESC' if dir_q == 'desc' else 'ASC'}"
 
     with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
@@ -373,7 +380,8 @@ def admin_vehicles():
             flash(f"Could not register vehicle: {error_text(e)}")
         return redirect(url_for("admin_vehicles"))
 
-    type_q = request.args.get("vehicle_type_id", "")
+    type_id = read_id("vehicle_type_id")
+    type_q = "" if type_id is None else str(type_id)
     status_q = request.args.get("status", "")
     # Sort columns come from a whitelist, never from the request. Default: newest first.
     sort_cols = {"id": "v.vehicle_id", "plate": "v.plate_masked", "type": "vt.name",
@@ -391,9 +399,9 @@ def admin_vehicles():
         vtypes = cur.fetchall()
 
         vehicle_q, plate_masked, where, args = plate_filter(cur)
-        if type_q.isdigit():
+        if type_id is not None:
             where += " AND v.vehicle_type_id = %s"
-            args.append(int(type_q))
+            args.append(type_id)
         if status_q in ("ACTIVE", "RETIRED"):
             where += " AND v.status = %s"
             args.append(status_q)

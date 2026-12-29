@@ -299,6 +299,23 @@ def _(c):
     check('rel="prev"' not in first and 'rel="next"' in first, 'links of the first page')
 
 
+@test('A6 a wrong id or number in a URL never gives an error page: too long, or digits that are not ASCII')
+def _(c):
+    b = browser(account(c, 'ADMIN')[0])
+    long, odd = '9' * 5000, ('\u00b2', '\u2460', '\u0663', '-1', '1.5', ' ', 'x', '99999999999')
+    for path, names in (('/admin/vehicles', ('vehicle', 'vehicle_type_id', 'page')),
+                        ('/admin/permits', ('vehicle', 'page')), ('/admin/blacklist', ('vehicle', 'page')),
+                        ('/admin/persons', ('person_type_id',)),
+                        ('/admin/policies', ('policy_id', 'person_type_id', 'vehicle_type_id', 'gate_id'))):
+        for name in names:
+            for value in (long, *odd):
+                eq(b.get(path, query_string={name: value}).status_code, 200, f'{path} {name}={value[:12]!r}')
+    for name in ('vehicles', 'permits', 'blacklist'):
+        r = b.post('/admin/plate-search', data={'list': name, 'plate': '', 'vehicle': long, 'status': ''})
+        eq(r.status_code, 302, f'{name} search')
+        eq(b.get(r.location).status_code, 200, f'{name} after the search')
+
+
 @test('P1 policy creation, validation, immutability, and deletion safeguards')
 def _(c):
     username, _person_id = account(c, 'ADMIN')
