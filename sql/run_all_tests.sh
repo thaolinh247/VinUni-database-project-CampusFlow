@@ -2,7 +2,8 @@
 # Runs every test suite and stops at the first one that fails: every suite exits with a code
 # other than 0 when a check fails, and pipefail passes it through the filters below. Suites 1, 2, 3 and 13 start from a freshly rebuilt database
 # (test_constraints.sql writes rows directly, bypassing the procedures); suites 3-12 share one.
-# Load order: schema -> seed -> procedures -> jobs -> triggers -> views -> roles.
+# Load order: schema -> seed -> parking-policy tables -> procedures -> jobs -> triggers -> views
+# -> parking_policy_phase_b -> roles.
 # Reloading procedures.sql or views.sql drops their routines / views and the grants on them,
 # so roles.sql must always run after them (fresh() does).
 # WARNING: drops and recreates the `campusflow` database, and replaces the cf_* MySQL accounts
@@ -39,10 +40,12 @@ PY
 fresh() {
   $MYSQL < schema.sql
   $MYSQL < seed_minimal.sql
+  python3 apply_parking_policy.py apply > /dev/null   # columns that procedures.sql needs
   $MYSQL campusflow < procedures.sql
   $MYSQL campusflow < jobs.sql           # not events.sql: the tests call the jobs themselves
   $MYSQL campusflow < triggers.sql
   $MYSQL campusflow < views.sql
+  $MYSQL campusflow < parking_policy_phase_b.sql
   $MYSQL campusflow < roles.sql
 }
 # test_permissions.py and test_web.py drop the cf_* accounts when they end. Create them again from .env, so that
@@ -51,12 +54,16 @@ fresh() {
 restore_accounts() {
   if python3 -c "import os, sys; sys.path.insert(0, '../app'); import config; config.load_dotenv()
 sys.exit(not any(k.startswith('CF_DB_PASSWORD_') and v for k, v in os.environ.items()))"; then
-    python3 create_accounts.py
+    python3 create_accounts.py --replace
   else
     echo "no CF_DB_PASSWORD_* set: cf_* accounts not created"
   fi
 }
 summary() { grep -E "^(FAIL|ERROR)|^[0-9]+ passed"; }
+
+echo "== offline checks: policy migration runner, setup guard"
+python3 test_parking_policy_runner.py 2>&1 | tail -1
+python3 test_setup_safety.py 2>&1 | tail -1
 
 echo "== 1/13 constraint tests (test_constraints.sql)"
 fresh
@@ -76,8 +83,9 @@ python3 test_concurrency_procs.py | grep -E "^FAIL|^[0-9]+ failed"
 echo "== 5/13 triggers: append-only, audit, locked columns (test_audit.py)"
 python3 test_audit.py | summary
 
-echo "== 6/13 admin procedures: register, permit status, lift ban, alerts (test_admin_procs.py)"
+echo "== 6/13 admin and parking-policy procedures (test_admin_procs.py, test_parking_policy.py)"
 python3 test_admin_procs.py | summary
+python3 test_parking_policy.py | summary
 
 echo "== 7/13 caller must match @app_user_id (test_actor_match.py)"
 python3 test_actor_match.py | summary

@@ -14,7 +14,7 @@ import re
 import secrets
 import sys
 import warnings
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), 'sql')]
@@ -56,6 +56,10 @@ def browser(username=None):
         r = b.post('/login', data={'username': username, 'password': WEB_PW})
         eq(r.status_code, 302, 'login')
     return b
+
+
+def in_days(n):
+    return (datetime.now() + timedelta(days=n)).strftime('%Y-%m-%dT%H:%M')
 
 
 def new_plate():
@@ -106,6 +110,11 @@ def _(c):
         for _name, path in routes(method):
             owner = path.split('/')[1].upper()
             if owner == 'DASHBOARD':             # sends each role to its own home page
+                continue
+            if path == '/parking-policy':        # the notice is for every signed-in role
+                if method == 'GET':
+                    for role in ROLES:
+                        eq(who[role].get(path).status_code, 200, f'{role} {path}')
                 continue
             check(owner in ROLES, f'{path}: start the path with the role, so that this test can check it')
             for role in ROLES:
@@ -630,8 +639,10 @@ def _(c):
     evil = '<script>alert(1)</script>'
     guard_name, _pid = account(c, 'GUARD')
     b = browser(guard_name)
-    b.post('/guard/guest', data={'plate': new_plate(), 'visitor_name': evil, 'vehicle_type_id': CAR,
-                                 'person_type_id': DELIVERY, 'valid_until': '2099-01-01T00:00'})
+    b.post('/guard/guest', data={'plate': new_plate(), 'visitor_name': 'Evil Name', 'vehicle_type_id': CAR,
+                                 'person_type_id': DELIVERY, 'valid_until': in_days(1)})
+    # the form refuses such a name (G4b): written directly, so that the page's own escaping is tested
+    ex(c, "UPDATE guest_passes SET visitor_name = %s WHERE visitor_name = 'Evil Name'", (evil,))
     account(c, 'OWNER', name=evil)
     for page in (b.get('/guard').text, browser(account(c, 'ADMIN')[0]).get('/admin/persons').text):
         check(evil not in page, 'raw HTML in the page')
@@ -643,8 +654,8 @@ def _(c):
     check(not web.app.debug, 'debug mode')
     b = browser(account(c, 'GUARD')[0])
     r = b.post('/guard/guest', follow_redirects=True,
-               data={'plate': new_plate(), 'visitor_name': 'x', 'vehicle_type_id': 99,
-                     'person_type_id': DELIVERY, 'valid_until': '2099-01-01T00:00'})
+               data={'plate': new_plate(), 'visitor_name': 'Test', 'vehicle_type_id': 99,
+                     'person_type_id': DELIVERY, 'valid_until': in_days(1)})
     check('Could not issue guest pass' in r.text, 'message')
     for word in ('fk_', 'FOREIGN KEY', 'campusflow', 'CONSTRAINT'):
         check(word not in r.text, f'{word} on the page')
@@ -694,16 +705,64 @@ def _(c):
              "WHERE a.alert_id = %s", (alert,)), username, 'resolved by')
 
 
+@test('G3b parking table: every vehicle inside is reachable by page, and an action returns to the same page')
+def _(c):
+    b = browser(account(c, 'GUARD')[0])
+    first = None
+    for _i in range(web.PAGE_SIZE + 1):
+        r = registered(c)
+        sid = entry(c, MAIN_IN, r.plate, card=r.card)[2]
+        first = first or sid
+    field = f'name="session_id" value="{first}"'
+    check(field not in b.get('/guard').text, 'oldest vehicle is not on page 1')
+    pages = int(re.search(r'Page 1 of (\d+)', b.get('/guard').text).group(1))
+    page = next((n for n in range(2, pages + 1) if field in b.get(f'/guard?page={n}').text), None)
+    check(page, 'oldest vehicle found on a later page')
+    r = b.post(f'/guard/parking-area?page={page}',
+               data={'session_id': first, 'area_id': q1(c, "SELECT area_id FROM parking_areas WHERE area_type = 'MOTORCYCLE'")})
+    check(f'page={page}' in r.location, r.location)
+    eq(q1(c, "SELECT COUNT(*) FROM parking_area_assignments WHERE session_id = %s", (first,)), 1, 'area stored')
+
+
 @test('G4 guest: refused without a pass, then pass issued on the page, in and out by plate')
 def _(c):
     plate, b = new_plate(), browser(account(c, 'GUARD')[0])
     check('UNKNOWN_VEHICLE' in scan(b, MAIN_IN, plate), 'before the pass')
     r = b.post('/guard/guest', follow_redirects=True,
                data={'plate': plate, 'visitor_name': 'Shipper', 'phone': '0900000009', 'vehicle_type_id': MOTORCYCLE,
-                     'person_type_id': DELIVERY, 'valid_until': '2099-01-01T00:00'})
+                     'person_type_id': DELIVERY, 'valid_until': in_days(1)})
     check('Guest pass issued for Shipper' in r.text, 'pass issued')
     check('ENTER ALLOWED' in scan(b, MAIN_IN, plate), 'entry')
     check('EXIT ALLOWED' in scan(b, MAIN_OUT, plate), 'exit')
+
+
+@test('G4b guest form: bad names are refused and the form keeps what was typed; good names pass')
+def _(c):
+    b = browser(account(c, 'GUARD')[0])
+    form = {'phone': '0900000009', 'vehicle_type_id': CAR, 'person_type_id': DELIVERY, 'valid_until': in_days(1)}
+    for name in ('', '   ', '12345', 'Nguyen Van 4', '@@##', 'A', '<b>An</b>', '\U0001F600'):
+        plate = new_plate()
+        r = b.post('/guard/guest', data={**form, 'plate': plate, 'visitor_name': name})
+        check('Could not issue guest pass' in r.text, repr(name))
+        check(f'value="{plate}"' in r.text and 'value="0900000009"' in r.text, 'typed values kept')
+        check(f'<option value="{DELIVERY}" selected>' in r.text, 'choice kept')
+    for name in ('Nguy\u1ec5n Th\u1ecb \u00c1nh', 'Nguye\u0302\u0303n An', "Jean-Luc O'Neil", 'O\u2019Neil', 'Dr. An'):
+        r = b.post('/guard/guest', data={**form, 'plate': new_plate(), 'visitor_name': name}, follow_redirects=True)
+        check('Guest pass issued' in r.text, repr(name))
+    r = b.post('/guard/guest', data={**form, 'plate': new_plate(), 'visitor_name': 'An', 'valid_until': in_days(8)})
+    check('7 days at most' in r.text, 'too long')
+
+
+@test('G4c cancel button: an unused pass is cancelled and the plate no longer enters')
+def _(c):
+    b, plate = browser(account(c, 'GUARD')[0]), new_plate()
+    b.post('/guard/guest', data={'plate': plate, 'visitor_name': 'Mistyped', 'vehicle_type_id': CAR,
+                                 'person_type_id': VISITOR, 'valid_until': in_days(1)})
+    pid = q1(c, "SELECT MAX(guest_pass_id) FROM guest_passes WHERE visitor_name = 'Mistyped'")
+    check(f'/guard/guest/{pid}/cancel' in b.get('/guard').text, 'button')
+    check('Guest pass cancelled' in b.post(f'/guard/guest/{pid}/cancel', follow_redirects=True).text, 'message')
+    check(f'/guard/guest/{pid}/cancel' not in b.get('/guard').text, 'gone')
+    check('ENTRY DENIED' in scan(b, MAIN_IN, plate), 'entry')
 
 
 @test('G5 wrong input gives a message, never an error page, and logs no event')
@@ -777,7 +836,7 @@ def main():
             and os.environ.get('CF_TEST_ACCOUNTS') != 'recreate':
         raise SystemExit('cf_* accounts already exist on this server; this test would replace them. '
                          'Set CF_TEST_ACCOUNTS=recreate to allow it.')
-    create_accounts(root, PW, config.account_host())
+    create_accounts(root, PW, config.account_host(), replace=True)   # checked just above
     root.close()
     try:
         import web as web_module

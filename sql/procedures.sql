@@ -917,6 +917,9 @@ BEGIN
   IF p_valid_until IS NULL OR p_valid_until <= v_now THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'guest pass: valid_until must be in the future';
   END IF;
+  IF p_valid_until > v_now + INTERVAL 7 DAY THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'guest pass: valid for 7 days at most';
+  END IF;
 
   -- A new plate has no row to lock, so two guards can both try to create it. The loser waits on
   -- uq_vehicles_active_plate, starts again and finds the winner's row (test C16).
@@ -969,6 +972,47 @@ BEGIN
   VALUES (v_vehicle, p_person_type_id, p_guard_user_id, p_visitor_name,
           p_visitor_phone_enc, v_now, p_valid_until);
   SET p_guest_pass_id = LAST_INSERT_ID(), p_vehicle_id = v_vehicle;
+  COMMIT;
+END//
+
+-- Guard: cancel a pass that no visit has used, e.g. one issued for a mistyped plate. The vehicle
+-- row is locked first, like at the gate: an entry at the same moment either finds the pass
+-- cancelled, or uses it and the cancel is refused. A vehicle already inside can always leave.
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_cancel_guest_pass(
+  IN p_guard_user_id INT UNSIGNED,
+  IN p_guest_pass_id INT UNSIGNED)
+SQL SECURITY DEFINER
+BEGIN
+  DECLARE v_vehicle, v_locked INT UNSIGNED DEFAULT NULL;
+  DECLARE v_status VARCHAR(10) DEFAULT NULL;
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+
+  IF NOT fn_user_has_role(p_guard_user_id, 'GUARD') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'cancel pass: caller is not an active GUARD account';
+  END IF;
+  IF NOT fn_is_app_actor(p_guard_user_id) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'cancel pass: caller does not match @app_user_id';
+  END IF;
+
+  COMMIT;
+  SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+  START TRANSACTION;
+  SELECT vehicle_id INTO v_vehicle FROM guest_passes WHERE guest_pass_id = p_guest_pass_id;
+  IF v_vehicle IS NULL THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'cancel pass: pass not found';
+  END IF;
+  SELECT vehicle_id INTO v_locked FROM vehicles WHERE vehicle_id = v_vehicle FOR UPDATE;
+  SELECT status INTO v_status FROM guest_passes WHERE guest_pass_id = p_guest_pass_id FOR UPDATE;
+  IF v_status <> 'ACTIVE' THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'cancel pass: already cancelled or replaced';
+  END IF;
+  IF EXISTS (SELECT 1 FROM parking_sessions WHERE guest_pass_id = p_guest_pass_id) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'cancel pass: already used to enter';
+  END IF;
+  UPDATE guest_passes SET status = 'REVOKED' WHERE guest_pass_id = p_guest_pass_id;
+  INSERT INTO audit_logs (changed_by, table_name, record_id, action, old_value, new_value)
+  VALUES (p_guard_user_id, 'guest_passes', p_guest_pass_id, 'UPDATE',
+          JSON_OBJECT('status', 'ACTIVE'), JSON_OBJECT('status', 'REVOKED'));
   COMMIT;
 END//
 

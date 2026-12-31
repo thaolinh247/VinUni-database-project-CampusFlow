@@ -59,12 +59,19 @@ BEGIN
   SELECT registration_id INTO v_candidate FROM parking_registrations
     WHERE vehicle_id = v_vehicle AND session_id IS NULL FOR UPDATE;
   IF v_candidate IS NOT NULL THEN
-    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'a pending long-stay registration already exists for this vehicle';
+    -- Not used by a visit yet (no-show, or wrong dates): filing again replaces its dates.
+    -- The old dates stay in audit_logs. Without this the vehicle could never register again.
+    UPDATE parking_registrations
+       SET expected_entry_at = p_expected_entry_at, expected_exit_at = p_expected_exit_at,
+           notice_deadline_at = v_notice_deadline, registered_at = v_now, registered_by = p_guard_user_id
+     WHERE registration_id = v_candidate;
+    SET p_registration_id = v_candidate;
+  ELSE
+    INSERT INTO parking_registrations
+      (vehicle_id, expected_entry_at, expected_exit_at, notice_deadline_at, registered_by)
+    VALUES (v_vehicle, p_expected_entry_at, p_expected_exit_at, v_notice_deadline, p_guard_user_id);
+    SET p_registration_id = LAST_INSERT_ID();
   END IF;
-  INSERT INTO parking_registrations
-    (vehicle_id, expected_entry_at, expected_exit_at, notice_deadline_at, registered_by)
-  VALUES (v_vehicle, p_expected_entry_at, p_expected_exit_at, v_notice_deadline, p_guard_user_id);
-  SET p_registration_id = LAST_INSERT_ID();
   COMMIT;
 END//
 
@@ -97,7 +104,7 @@ BEGIN
   START TRANSACTION;
   SELECT v.vehicle_id, v.owner_person_id, vt.name INTO v_vehicle, v_owner, v_vehicle_type
   FROM vehicles v JOIN vehicle_types vt ON vt.vehicle_type_id=v.vehicle_type_id
-    WHERE v.vehicle_id = p_vehicle_id AND v.status = 'ACTIVE' FOR UPDATE;
+    WHERE v.vehicle_id = p_vehicle_id AND v.status = 'ACTIVE' FOR UPDATE OF v;
   IF v_vehicle IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'vehicle not found'; END IF;
   IF v_role = 'GUARD' AND v_owner IS NOT NULL THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'guards may classify guest vehicles only';
@@ -139,7 +146,7 @@ BEGIN
   FROM parking_sessions s JOIN vehicles v ON v.vehicle_id = s.vehicle_id
   JOIN vehicle_types vt ON vt.vehicle_type_id = v.vehicle_type_id
   LEFT JOIN persons p ON p.person_id = v.owner_person_id
-  WHERE s.session_id = p_session_id AND s.exit_time IS NULL FOR UPDATE;
+  WHERE s.session_id = p_session_id AND s.exit_time IS NULL FOR UPDATE OF s;
   IF v_vehicle IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'parking area: open session not found'; END IF;
   SELECT area_type INTO v_area_type FROM parking_areas WHERE area_id = p_area_id AND status = 'ACTIVE';
   IF v_area_type IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'parking area is inactive or missing'; END IF;
@@ -187,7 +194,7 @@ BEGIN
   SELECT s.vehicle_id, vt.name INTO v_vehicle, v_vehicle_type
   FROM parking_sessions s JOIN vehicles v ON v.vehicle_id = s.vehicle_id
   JOIN vehicle_types vt ON vt.vehicle_type_id = v.vehicle_type_id
-  WHERE s.session_id = p_session_id AND s.exit_time IS NULL FOR UPDATE;
+  WHERE s.session_id = p_session_id AND s.exit_time IS NULL FOR UPDATE OF s;
   IF v_vehicle IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'open parking session not found'; END IF;
   SELECT COALESCE(MAX(period_no), 0) + 1 INTO v_period FROM parking_violations
     WHERE session_id = p_session_id AND violation_type = 'IMPROPER_PARKING' FOR UPDATE;
@@ -225,32 +232,57 @@ BEGIN
   COMMIT;
 END//
 
+-- Records every overstay period of one session that has started by p_at. Shared by the scheduled
+-- job (vehicles inside) and the exit trigger, so both judge a stay in the same way. The unique key
+-- (session, type, period) makes a repeated call harmless. No COMMIT: it also runs inside a trigger.
+CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_record_overstay(
+  IN p_session_id BIGINT UNSIGNED,
+  IN p_at DATETIME(3))
+SQL SECURITY DEFINER
+BEGIN
+  DECLARE v_vehicle INT UNSIGNED DEFAULT NULL;
+  DECLARE v_vehicle_type VARCHAR(30) DEFAULT NULL;
+  DECLARE v_limit DATETIME(3) DEFAULT NULL;
+  DECLARE v_registered, v_exempt BOOLEAN DEFAULT FALSE;
+  DECLARE v_period, v_total BIGINT UNSIGNED DEFAULT 0;
+
+  -- COALESCE around the area test: with no area assigned it is NULL, which would skip the
+  -- fee. A resident is exempt only while the vehicle is recorded in the dormitory lot.
+  SELECT s.vehicle_id, vt.name, r.registration_id IS NOT NULL,
+         GREATEST(COALESCE(r.expected_exit_at, s.entry_time + INTERVAL 1 DAY), s.entry_time + INTERVAL 1 DAY),
+         COALESCE(p.dormitory_resident, FALSE) AND COALESCE(
+           (SELECT pa.area_type FROM parking_area_assignments a JOIN parking_areas pa ON pa.area_id = a.area_id
+             WHERE a.session_id = s.session_id ORDER BY a.assignment_id DESC LIMIT 1) = 'DORMITORY', FALSE)
+    INTO v_vehicle, v_vehicle_type, v_registered, v_limit, v_exempt
+  FROM parking_sessions s JOIN vehicles v ON v.vehicle_id = s.vehicle_id
+  JOIN vehicle_types vt ON vt.vehicle_type_id = v.vehicle_type_id
+  LEFT JOIN persons p ON p.person_id = v.owner_person_id
+  LEFT JOIN parking_registrations r ON r.session_id = s.session_id
+  WHERE s.session_id = p_session_id AND s.entry_time >= '2027-01-04 00:00:00';
+
+  IF v_vehicle IS NOT NULL AND NOT v_exempt AND v_vehicle_type IN ('CAR', 'MOTORCYCLE') AND p_at > v_limit THEN
+    SET v_total = FLOOR(TIMESTAMPDIFF(SECOND, v_limit, p_at) / 86400) + 1;
+    WHILE v_period < v_total DO
+      SET v_period = v_period + 1;
+      INSERT IGNORE INTO parking_violations
+        (session_id, vehicle_id, violation_type, period_no, recorded_by, fee_vnd, details)
+      VALUES (p_session_id, v_vehicle, 'UNREGISTERED_OVERSTAY', v_period, 0,
+              IF(v_vehicle_type = 'CAR', 120000, 50000),
+              IF(v_registered, 'Stayed past the registered exit; each additional 24-hour period is counted',
+                 'Over 24 hours without advance registration; each additional 24-hour period is counted'));
+    END WHILE;
+  END IF;
+END//
+
 CREATE DEFINER = 'cf_definer'@'localhost' PROCEDURE sp_job_parking_violations()
 SQL SECURITY DEFINER
 BEGIN
   DECLARE v_now DATETIME(3) DEFAULT NOW(3);
   DECLARE v_done BOOLEAN DEFAULT FALSE;
-  DECLARE v_session, v_period, v_total BIGINT UNSIGNED;
-  DECLARE v_vehicle INT UNSIGNED;
-  DECLARE v_vehicle_type VARCHAR(30);
-  DECLARE v_limit DATETIME(3);
-  DECLARE v_resident BOOLEAN;
+  DECLARE v_session BIGINT UNSIGNED;
   DECLARE due CURSOR FOR
-    SELECT s.session_id, s.vehicle_id, vt.name,
-      COALESCE(r.expected_exit_at, s.entry_time + INTERVAL 1 DAY),
-      (COALESCE(p.dormitory_resident, FALSE) AND pa.area_type = 'DORMITORY')
-    FROM parking_sessions s JOIN vehicles v ON v.vehicle_id = s.vehicle_id
-    JOIN vehicle_types vt ON vt.vehicle_type_id = v.vehicle_type_id
-    LEFT JOIN persons p ON p.person_id = v.owner_person_id
-    LEFT JOIN (SELECT x.session_id, x.area_id FROM parking_area_assignments x
-      JOIN (SELECT session_id, MAX(assignment_id) AS assignment_id FROM parking_area_assignments GROUP BY session_id) latest
-        ON latest.assignment_id = x.assignment_id) current_area ON current_area.session_id = s.session_id
-    LEFT JOIN parking_areas pa ON pa.area_id = current_area.area_id
-    LEFT JOIN parking_registrations r ON r.session_id = s.session_id
-    WHERE v_now >= '2027-01-04 00:00:00' AND s.entry_time >= '2027-01-04 00:00:00'
-      AND s.exit_time IS NULL AND v_now > COALESCE(r.expected_exit_at, s.entry_time + INTERVAL 1 DAY)
-      AND NOT (COALESCE(p.dormitory_resident, FALSE) AND pa.area_type = 'DORMITORY')
-      AND vt.name IN ('CAR', 'MOTORCYCLE');
+    SELECT session_id FROM parking_sessions
+    WHERE exit_time IS NULL AND entry_time >= '2027-01-04 00:00:00' AND entry_time < v_now - INTERVAL 1 DAY;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = TRUE;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
   COMMIT;
@@ -259,31 +291,33 @@ BEGIN
   OPEN due;
   COMMIT;
   each_due: LOOP
-    FETCH due INTO v_session, v_vehicle, v_vehicle_type, v_limit, v_resident;
+    FETCH due INTO v_session;
     IF v_done THEN LEAVE each_due; END IF;
-    SET v_total = FLOOR(TIMESTAMPDIFF(SECOND, v_limit, v_now) / 86400) + 1;
-    SET v_period = 1;
-    WHILE v_period <= v_total DO
-      INSERT IGNORE INTO parking_violations
-        (session_id, vehicle_id, violation_type, period_no, recorded_by, fee_vnd, details)
-      VALUES (v_session, v_vehicle, 'UNREGISTERED_OVERSTAY', v_period, 0,
-              IF(v_vehicle_type = 'CAR', 120000, 50000),
-              'Over 24 hours without advance registration; each additional 24-hour period is counted');
-      SET v_period = v_period + 1;
-    END WHILE;
+    CALL sp_record_overstay(v_session, v_now);
+    COMMIT;
     SET v_done = FALSE;
   END LOOP;
   CLOSE due;
 END//
 
--- Link exactly one pre-filed registration to the matching gate session. A two-hour arrival
--- window accommodates a late arrival while keeping the registration visit-specific.
+-- The job runs once a minute and sees only vehicles inside: without this, a vehicle that leaves
+-- between its limit and the next run would not be recorded.
+CREATE DEFINER = 'cf_definer'@'localhost' TRIGGER trg_parking_session_exit_overstay
+AFTER UPDATE ON parking_sessions FOR EACH ROW
+BEGIN
+  IF OLD.exit_time IS NULL AND NEW.exit_time IS NOT NULL THEN
+    CALL sp_record_overstay(NEW.session_id, NEW.exit_time);
+  END IF;
+END//
+
+-- Link exactly one pre-filed registration to the matching gate session: the vehicle may come up
+-- to two hours early, or late at any time before the registered exit.
 CREATE DEFINER = 'cf_definer'@'localhost' TRIGGER trg_parking_session_registration
 AFTER INSERT ON parking_sessions FOR EACH ROW
 BEGIN
   UPDATE parking_registrations SET session_id = NEW.session_id
    WHERE vehicle_id = NEW.vehicle_id AND session_id IS NULL
-     AND NEW.entry_time BETWEEN expected_entry_at - INTERVAL 2 HOUR AND expected_entry_at + INTERVAL 2 HOUR
+     AND NEW.entry_time >= expected_entry_at - INTERVAL 2 HOUR AND NEW.entry_time < expected_exit_at
      AND registered_at <= notice_deadline_at
    ORDER BY registered_at DESC, registration_id DESC LIMIT 1;
 END//
@@ -296,6 +330,15 @@ BEGIN
     INSERT INTO audit_logs (changed_by, table_name, record_id, action, old_value, new_value)
     VALUES (OLD.registered_by, 'parking_registrations', OLD.registration_id, 'UPDATE',
       JSON_OBJECT('session_id', OLD.session_id), JSON_OBJECT('session_id', NEW.session_id));
+  ELSE                                   -- filed again before any visit used it
+    INSERT INTO audit_logs (changed_by, table_name, record_id, action, old_value, new_value)
+    VALUES (NEW.registered_by, 'parking_registrations', OLD.registration_id, 'UPDATE',
+      JSON_OBJECT('expected_entry_at', OLD.expected_entry_at, 'expected_exit_at', OLD.expected_exit_at,
+        'notice_deadline_at', OLD.notice_deadline_at, 'registered_at', OLD.registered_at,
+        'registered_by', OLD.registered_by),
+      JSON_OBJECT('expected_entry_at', NEW.expected_entry_at, 'expected_exit_at', NEW.expected_exit_at,
+        'notice_deadline_at', NEW.notice_deadline_at, 'registered_at', NEW.registered_at,
+        'registered_by', NEW.registered_by));
   END IF;
 END//
 CREATE DEFINER = 'cf_definer'@'localhost' TRIGGER trg_audit_parking_registration_ins
@@ -342,7 +385,13 @@ END//
 CREATE DEFINER = 'cf_definer'@'localhost' TRIGGER trg_parking_registrations_locked
 BEFORE UPDATE ON parking_registrations FOR EACH ROW
 BEGIN
-  IF NOT (OLD.session_id IS NULL AND NEW.session_id IS NOT NULL)
+  IF OLD.session_id IS NULL AND NEW.session_id IS NULL THEN
+    -- filed again: only by the acting guard, for the same vehicle
+    IF NOT (NEW.registration_id <=> OLD.registration_id) OR NOT (NEW.vehicle_id <=> OLD.vehicle_id)
+       OR NOT fn_is_app_actor(NEW.registered_by) OR NOT fn_user_has_role(NEW.registered_by, 'GUARD') THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'parking registrations: only a guard may file a pending registration again';
+    END IF;
+  ELSEIF NOT (OLD.session_id IS NULL AND NEW.session_id IS NOT NULL)
      OR NOT (NEW.registration_id <=> OLD.registration_id)
      OR NOT (NEW.vehicle_id <=> OLD.vehicle_id)
      OR NOT (NEW.expected_entry_at <=> OLD.expected_entry_at)

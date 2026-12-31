@@ -66,35 +66,35 @@
       <form method="post" action="{{ url_for('guard_guest') }}" class="row g-2">
         <div class="col-sm-6">
           <label class="form-label" for="g_plate">Plate</label>
-          <input class="form-control" id="g_plate" name="plate" maxlength="20" autocomplete="off" required>
+          <input class="form-control" id="g_plate" name="plate" value="{{ guest.plate or '' }}" maxlength="20" autocomplete="off" required>
         </div>
         <div class="col-sm-6">
           <label class="form-label" for="g_name">Visitor name</label>
-          <input class="form-control" id="g_name" name="visitor_name" maxlength="100" autocomplete="off" required>
+          <input class="form-control" id="g_name" name="visitor_name" value="{{ guest.visitor_name or '' }}" maxlength="100" autocomplete="off" required>
         </div>
         <div class="col-sm-6">
           <label class="form-label" for="g_vtype">Vehicle type</label>
           <select class="form-select" id="g_vtype" name="vehicle_type_id">
-            {% for t in vtypes %}<option value="{{ t.vehicle_type_id }}">{{ t.name }}</option>{% endfor %}
+            {% for t in vtypes %}<option value="{{ t.vehicle_type_id }}" {{ 'selected' if t.vehicle_type_id|string == guest.vehicle_type_id }}>{{ t.name }}</option>{% endfor %}
           </select>
         </div>
         <div class="col-sm-6">
           <label class="form-label" for="g_type">Visitor type</label>
           <select class="form-select" id="g_type" name="person_type_id">
-            {% for t in gtypes %}<option value="{{ t.person_type_id }}">{{ t.name }}</option>{% endfor %}
+            {% for t in gtypes %}<option value="{{ t.person_type_id }}" {{ 'selected' if t.person_type_id|string == guest.person_type_id }}>{{ t.name }}</option>{% endfor %}
           </select>
         </div>
-        <div class="col-sm-6"><label class="form-label" for="g_service">Campus service</label><select class="form-select" id="g_service" name="campus_service"><option value="NONE">Not a taxi service</option><option value="TAXI">Taxi</option><option value="MOTORBIKE_TAXI">Motorbike taxi</option><option value="RIDE_HAILING">Ride-hailing</option></select></div>
-        <div class="col-sm-6"><label class="form-check mt-4"><input class="form-check-input" type="checkbox" name="is_electric"><span class="form-check-label">Electric vehicle</span></label></div>
-        <div class="col-sm-6"><label class="form-label" for="g_battery">Battery type</label><input class="form-control" id="g_battery" name="battery_type" maxlength="80"></div>
-        <div class="col-sm-6"><label class="form-label" for="g_charger">Compatible charger</label><input class="form-control" id="g_charger" name="required_charger_type" maxlength="80"></div>
+        <div class="col-sm-6"><label class="form-label" for="g_service">Campus service</label><select class="form-select" id="g_service" name="campus_service">{% for value, label in [('NONE','Not a taxi service'),('TAXI','Taxi'),('MOTORBIKE_TAXI','Motorbike taxi'),('RIDE_HAILING','Ride-hailing')] %}<option value="{{ value }}" {{ 'selected' if guest.campus_service == value }}>{{ label }}</option>{% endfor %}</select></div>
+        <div class="col-sm-6"><label class="form-check mt-4"><input class="form-check-input" type="checkbox" name="is_electric" {{ 'checked' if guest.is_electric }}><span class="form-check-label">Electric vehicle</span></label></div>
+        <div class="col-sm-6"><label class="form-label" for="g_battery">Battery type</label><input class="form-control" id="g_battery" name="battery_type" value="{{ guest.battery_type or '' }}" maxlength="80"></div>
+        <div class="col-sm-6"><label class="form-label" for="g_charger">Compatible charger</label><input class="form-control" id="g_charger" name="required_charger_type" value="{{ guest.required_charger_type or '' }}" maxlength="80"></div>
         <div class="col-sm-6">
           <label class="form-label" for="g_phone">Phone (optional)</label>
-          <input class="form-control" id="g_phone" name="phone" autocomplete="off">
+          <input class="form-control" id="g_phone" name="phone" value="{{ guest.phone or '' }}" autocomplete="off">
         </div>
         <div class="col-sm-6">
           <label class="form-label" for="g_until">Valid until</label>
-          <input class="form-control" id="g_until" type="datetime-local" name="valid_until" value="{{ default_until }}" required>
+          <input class="form-control" id="g_until" type="datetime-local" name="valid_until" value="{{ guest.valid_until or default_until }}" max="{{ max_until }}" required>
         </div>
         <div class="col-12"><button class="btn btn-outline-primary w-100">Issue pass</button></div>
       </form>
@@ -108,7 +108,7 @@
       <p class="mb-0">Maximum 24 consecutive hours. A longer stay needs advance registration at least one working day before the 24-hour limit. Resident students are exempt only in the dormitory parking lot.</p></div>
     <a class="btn btn-sm btn-outline-primary" href="{{ url_for('parking_policy') }}">Full policy and map</a>
   </div>
-  <p class="small text-muted mt-2 mb-0">Cars VND 120,000; motorbikes VND 50,000 per violation. Every improper-parking instance counts once; each additional unregistered 24-hour period counts once. Fees go to the Student Support Fund.</p>
+  <p class="small text-muted mt-2 mb-0">Cars VND 120,000; motorbikes VND 50,000 per violation. Every improper-parking instance counts once; each additional unregistered 24-hour period counts once. Fees go to the Student Support Fund. The same rule covers guest vehicles: register an overnight guest in advance.</p>
 </section>
 
 <div class="row g-3 mb-4">
@@ -122,14 +122,15 @@
       <div class="col-12"><button class="btn btn-outline-primary">Record advance registration</button></div>
     </form>
   </section></div>
-  <div class="col-lg-7"><section class="cf-panel h-100">
+  <div class="col-lg-7"><section class="cf-panel h-100" id="parking-operations">
     <h2 class="cf-panel-title">Assign or report a parking issue</h2>
     <div class="cf-table-wrap"><table class="table table-sm"><thead><tr><th>Plate</th><th>Vehicle</th><th>Area</th><th>Car contact phone</th><th>Actions</th></tr></thead><tbody>
     {% for p in parking_operations %}<tr><td>{{ ui.plate(p.plate_masked) }}</td><td>{{ p.vehicle_type }}{% if p.is_electric %}<div class="small text-muted">Electric{% if p.battery_type %} · Battery {{ p.battery_type }}{% endif %}{% if p.required_charger_type %} · Charger {{ p.required_charger_type }}{% endif %}</div>{% endif %}</td><td>{{ p.area_name or 'Not recorded' }}</td><td>{% if p.vehicle_type == 'CAR' %}{{ p.contact_phone or 'No contact number recorded' }}{% else %}—{% endif %}</td><td class="text-nowrap">
-      <form method="post" action="{{ url_for('guard_parking_area') }}" class="d-flex gap-1 mb-1"><input type="hidden" name="session_id" value="{{ p.session_id }}"><select class="form-select form-select-sm" name="area_id" aria-label="Designated parking area">{% for a in parking_areas %}<option value="{{ a.area_id }}">{{ a.area_name }}</option>{% endfor %}</select><button class="btn btn-sm btn-outline-primary">Set area</button></form>
-      <form method="post" action="{{ url_for('guard_parking_violation') }}" class="d-flex gap-1"><input type="hidden" name="session_id" value="{{ p.session_id }}"><input class="form-control form-control-sm" name="details" maxlength="255" placeholder="Improper parking details" required><button class="btn btn-sm btn-outline-danger">Report</button></form>
+      <form method="post" action="{{ url_for('guard_parking_area', page=parking_pager.page) }}" class="d-flex gap-1 mb-1"><input type="hidden" name="session_id" value="{{ p.session_id }}"><select class="form-select form-select-sm" name="area_id" aria-label="Designated parking area">{% for a in parking_areas %}<option value="{{ a.area_id }}">{{ a.area_name }}</option>{% endfor %}</select><button class="btn btn-sm btn-outline-primary">Set area</button></form>
+      <form method="post" action="{{ url_for('guard_parking_violation', page=parking_pager.page) }}" class="d-flex gap-1"><input type="hidden" name="session_id" value="{{ p.session_id }}"><input class="form-control form-control-sm" name="details" maxlength="255" placeholder="Improper parking details" required><button class="btn btn-sm btn-outline-danger">Report</button></form>
     </td></tr>{% else %}<tr><td colspan="5" class="text-muted">No open parking sessions</td></tr>{% endfor %}
     </tbody></table></div>
+    {{ ui.pages('guard_home', {'_anchor': 'parking-operations'}, parking_pager, none, none) }}
   </section></div>
 </div>
 
@@ -173,12 +174,13 @@
 <h2 class="cf-section-title">Active guest passes</h2>
 <div class="cf-table-wrap">
 <table class="table">
-  <thead><tr><th>Plate</th><th>Visitor</th><th>Type</th><th>Valid until</th><th>On campus</th></tr></thead>
+  <thead><tr><th>Plate</th><th>Visitor</th><th>Type</th><th>Valid until</th><th>On campus</th><th></th></tr></thead>
   <tbody>
   {% for g in passes %}
     <tr><td>{{ ui.plate(g.plate_masked) }}</td><td>{{ g.visitor_name }}</td><td>{{ g.person_type }}</td>
-        <td>{{ g.valid_until.strftime('%H:%M %d/%m') }}</td><td>{{ 'Yes' if g.on_campus else 'No' }}</td></tr>
-  {% else %}<tr><td colspan="5" class="text-muted">None</td></tr>
+        <td>{{ g.valid_until.strftime('%H:%M %d/%m') }}</td><td>{{ 'Yes' if g.on_campus else 'Left' if g.used else 'Not yet' }}</td>
+        <td>{% if not g.used %}<form method="post" action="{{ url_for('guard_cancel_guest', pass_id=g.guest_pass_id) }}"><button class="btn btn-sm btn-outline-danger" aria-label="Cancel the pass of {{ g.visitor_name }}">Cancel</button></form>{% endif %}</td></tr>
+  {% else %}<tr><td colspan="6" class="text-muted">None</td></tr>
   {% endfor %}
   </tbody>
 </table>
