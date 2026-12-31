@@ -240,5 +240,50 @@ def _(c):
     check('not found' in refused_call(c, 'sp_resolve_alert', g, 99999999), 'unknown')
 
 
+# ---------------------------------------------------------------- guest pass: limit and cancel
+
+@test('N1 guest pass: 7 days is the longest')
+def _(c):
+    g = guard(c)
+    check(guest_pass(c, g, H(uid('plate')), valid_until='2026-12-28 10:00:00')[0], '7 days')
+    check('7 days' in refused_call(c, 'sp_issue_guest_pass', g, H(uid('plate')), b'x', 'm', CAR, VISITOR, 'V', None,
+                                   '2026-12-28 10:00:01', None, None), 'longer')
+
+
+@test('N2 cancel an unused pass: entry refused, audited with the guard; not twice, not by others')
+def _(c):
+    g, plate = guard(c), H(uid('plate'))
+    pid, _vid = guest_pass(c, g, plate)
+    check('not an active GUARD' in refused_call(c, 'sp_cancel_guest_pass', admin(c), pid), 'admin')
+    call(c, 'sp_cancel_guest_pass', g, pid)
+    eq(entry(c, MAIN_IN, plate)[0], 'REJECTED', 'entry')
+    eq([(r[0], r[1]) for r in audit_rows(c, 'guest_passes', pid)], [(g, 'UPDATE')], 'audit')
+    check('already cancelled' in refused_call(c, 'sp_cancel_guest_pass', g, pid), 'twice')
+    check('not found' in refused_call(c, 'sp_cancel_guest_pass', g, 99999999), 'unknown')
+    guest_pass(c, g, plate)
+    gate(c, entry, MAIN_IN, plate, 'ACCEPTED')
+
+
+@test('N3 a used pass cannot be cancelled and the vehicle still leaves')
+def _(c):
+    g, plate = guard(c), H(uid('plate'))
+    pid, _vid = guest_pass(c, g, plate)
+    gate(c, entry, MAIN_IN, plate, 'ACCEPTED')
+    check('already used' in refused_call(c, 'sp_cancel_guest_pass', g, pid), 'inside')
+    gate(c, exit_, MAIN_OUT, plate, 'ACCEPTED')
+
+
+@test('N4 cancel and entry at the same instant: exactly one wins')
+def _(c):
+    g = guard(c)
+    for _round in range(20):
+        plate = H(uid('plate'))
+        pid, _vid = guest_pass(c, g, plate)
+        a, b = race(lambda k: call(k, 'sp_cancel_guest_pass', g, pid), lambda k: entry(k, MAIN_IN, plate))
+        cancelled, entered = a[0] != 'refused', b[0] == 'ACCEPTED'
+        check(a[0] != 'error' and b[0] != 'error', f'{a} {b}')
+        check(cancelled != entered, f'{a} {b}')
+
+
 if __name__ == '__main__':
     suite.run([INVARIANT_CHECK])

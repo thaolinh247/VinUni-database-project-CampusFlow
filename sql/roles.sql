@@ -36,6 +36,7 @@ GRANT EXECUTE ON PROCEDURE campusflow.sp_exit                 TO r_guard;
 GRANT EXECUTE ON PROCEDURE campusflow.sp_guard_override_entry TO r_guard;
 GRANT EXECUTE ON PROCEDURE campusflow.sp_guard_override_exit  TO r_guard;
 GRANT EXECUTE ON PROCEDURE campusflow.sp_issue_guest_pass     TO r_guard;
+GRANT EXECUTE ON PROCEDURE campusflow.sp_cancel_guest_pass    TO r_guard;
 GRANT EXECUTE ON PROCEDURE campusflow.sp_resolve_alert        TO r_guard;
 GRANT SELECT ON campusflow.v_guard_open_sessions       TO r_guard;
 GRANT SELECT ON campusflow.v_guard_recent_events       TO r_guard;

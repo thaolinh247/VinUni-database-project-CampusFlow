@@ -77,20 +77,26 @@ def proc_rows(c, user_id, proc, *args):
 
 EXPECTED_ROUTINES = {
     'r_guard': {'sp_entry', 'sp_exit', 'sp_guard_override_entry', 'sp_guard_override_exit',
-                'sp_issue_guest_pass', 'sp_resolve_alert'},
+                'sp_issue_guest_pass', 'sp_cancel_guest_pass', 'sp_resolve_alert', 'sp_register_long_stay', 'sp_set_parking_area',
+                'sp_record_improper_parking', 'sp_set_vehicle_policy', 'sp_notify_parking_violation'},
     'r_owner': {'sp_create_access_code', 'sp_revoke_access_code', 'sp_owner_vehicles',
                 'sp_owner_history', 'sp_owner_codes'},
     'r_admin': {'sp_issue_permit', 'sp_set_permit_status', 'sp_register_vehicle', 'sp_assign_owner',
-                'sp_transfer_vehicle', 'sp_lift_blacklist', 'sp_resolve_alert'},
+                'sp_transfer_vehicle', 'sp_lift_blacklist', 'sp_resolve_alert', 'sp_set_vehicle_policy'},
     'r_analyst': set(),
     'r_auth': {'sp_auth_lookup'},
 }
 ADMIN_TABLE_PRIVS = {   # table -> (table-level privileges, columns with UPDATE)
     'person_types': ({'Select', 'Insert'}, set()),
-    'persons': ({'Select', 'Insert'}, {'person_type_id', 'full_name', 'email', 'phone_enc', 'status'}),
+    'persons': ({'Select', 'Insert'}, {'person_type_id', 'full_name', 'email', 'phone_enc', 'status',
+                                      'dormitory_resident'}),
     'app_users': ({'Insert'}, {'is_active', 'password_hash'}),
     'vehicle_types': ({'Select', 'Insert'}, {'name'}),
-    'vehicles': ({'Select'}, set()), 'permits': ({'Select'}, set()),
+    'vehicles': ({'Select'}, {'is_electric', 'campus_service', 'battery_type', 'required_charger_type'}),
+    'parking_areas': ({'Select'}, set()), 'parking_registrations': ({'Select'}, set()),
+    'parking_area_assignments': ({'Select'}, set()),
+    'parking_violations': ({'Select'}, {'relocated_at', 'relocation_cost_vnd'}),
+    'permits': ({'Select'}, set()),
     'cards': ({'Select', 'Insert'}, {'status'}),
     'access_codes': ({'Select'}, set()),
     'gates': ({'Select', 'Insert'}, {'gate_name', 'status'}),
@@ -114,6 +120,7 @@ def _(c):
         eq(got, want, role)
     internal = q1(c, "SELECT COUNT(*) FROM mysql.procs_priv WHERE Routine_name IN "
                      "('sp_gate_entry_core','sp_gate_exit_core','sp_lock_vehicle_by_plate',"
+                     " 'sp_record_overstay','sp_job_parking_violations',"
                      " 'fn_user_has_role','fn_is_app_actor','fn_audit_actor')")
     eq(internal, 0, 'grants on internal routines')
 
@@ -127,7 +134,8 @@ def _(c):
         by_role.setdefault(user_, {})[table] = (set(tp) if tp else set(), set(cp) if cp else set())
     eq({t for t in by_role.get('r_guard', {})}, {'v_guard_open_sessions', 'v_guard_recent_events',
        'v_guard_open_alerts', 'v_guard_active_guest_passes', 'v_guard_lanes', 'v_guard_vehicle_types',
-       'v_guard_guest_types'}, 'guard objects')
+       'v_guard_guest_types', 'v_guard_parking_areas', 'v_guard_parking_operations',
+       'v_guard_contact_phones', 'v_guard_parking_violations'}, 'guard objects')
     check(all(tp == {'Select'} for tp, _cp in by_role['r_guard'].values()), 'guard: SELECT only')
     eq(by_role.get('r_owner', {}), {}, 'owner has no table or view')
     eq(set(by_role.get('r_analyst', {})), {'v_an_sessions', 'v_an_events', 'v_an_alerts'}, 'analyst objects')
@@ -167,6 +175,12 @@ def _(c):
                              'alerts'), write),
             'blacklist': {'Select', 'Update', 'Delete'}, 'gate_events': {'Select', 'Insert'},
             'audit_logs': {'Insert'}}
+    # parking policy: its triggers run as cf_definer, so it needs TRIGGER on the tables they are on
+    want.update({'parking_areas': read, 'parking_registrations': write | {'Trigger'},
+                 'parking_violations': write | {'Trigger'},
+                 'parking_area_assignments': {'Select', 'Insert', 'Trigger'}})
+    for t in ('persons', 'vehicles', 'parking_sessions'):
+        want[t] = want[t] | {'Trigger'}
     eq(got, want, 'table rights')
     eq(q1(c, "SELECT GROUP_CONCAT(privilege_type) FROM information_schema.user_privileges "
              "WHERE grantee = %s", ("'cf_definer'@'localhost'",)), 'USAGE', 'server privileges')
@@ -333,7 +347,7 @@ def main():
     if existing and os.environ.get('CF_TEST_ACCOUNTS') != 'recreate':
         raise SystemExit('cf_* accounts already exist on this server (%s); this test would replace them. '
                          'Set CF_TEST_ACCOUNTS=recreate to allow it.' % ', '.join(r[0] for r in existing))
-    create_accounts(root, PW, config.account_host())
+    create_accounts(root, PW, config.account_host(), replace=True)   # checked just above
     root.close()
     try:
         suite.run()

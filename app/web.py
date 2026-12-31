@@ -2,6 +2,7 @@ import csv
 import io
 import os
 import re
+import unicodedata
 from datetime import datetime, timedelta
 from functools import wraps
 from urllib.parse import urlsplit
@@ -159,6 +160,16 @@ def read_text(name, max_len, message, required=True):
     value = " ".join(request.form.get(name, "").split())[:max_len]
     if required and not value:
         raise FormError(message)
+    return value
+
+
+def read_person_name(name, max_len, message):
+    """A person's name: letters of any language, spaces, and - ' . between them. This catches a phone or
+    plate typed in the wrong box; a misspelled name can only be seen by the guard."""
+    value = unicodedata.normalize("NFC", read_text(name, max_len, message)).replace("\u2019", "'")
+    if sum(ch.isalpha() for ch in value) < 2 or not all(ch.isalpha() or ch in " -'." for ch in value):
+        raise FormError("The name may contain only letters, spaces, hyphens, apostrophes and periods, "
+                        "and needs at least two letters")
     return value
 
 
@@ -1182,7 +1193,7 @@ def validate_vehicle_service(vehicle_type, service):
         raise FormError("Motorbike taxi service must use a motorbike")
 
 
-def guard_page(result=None, form=None):
+def guard_page(result=None, form=None, guest=None):
     with db.request_connection(POOLS["cf_guard"], session["user_id"]) as conn:
         cur = conn.cursor(dictionary=True)
         data = {}
@@ -1197,8 +1208,8 @@ def guard_page(result=None, form=None):
         }.items():
             cur.execute(sql)
             data[name] = cur.fetchall()
-        cur.execute("SELECT * FROM v_guard_parking_operations ORDER BY entry_time DESC LIMIT 50")
-        data["parking_operations"] = cur.fetchall()
+        data["parking_operations"], data["parking_pager"] = fetch_page(
+            cur, "*", "FROM v_guard_parking_operations", "entry_time DESC, session_id DESC", [])
         cur.execute("SELECT * FROM v_guard_parking_areas ORDER BY area_type, area_name")
         data["parking_areas"] = cur.fetchall()
         cur.execute("SELECT session_id, phone_enc, phone_column FROM v_guard_contact_phones")
@@ -1219,8 +1230,9 @@ def guard_page(result=None, form=None):
         row["contact_phone"] = contacts.get(row["session_id"])
     # Each page load gets a new request_id. Double-click or F5 resends the same id, so the
     # database returns the old result instead of writing another event (FR6).
-    return render_template("guard/home.html", result=result, form=form or {}, reasons=REASONS,
+    return render_template("guard/home.html", result=result, form=form or {}, guest=guest or {}, reasons=REASONS,
                            request_id=uuid4().hex,
+                           max_until=(datetime.now() + timedelta(days=7)).strftime("%Y-%m-%dT%H:%M"),
                            default_until=(datetime.now() + timedelta(hours=8)).strftime("%Y-%m-%dT%H:%M"),
                            default_entry=(datetime.now() + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M"),
                            default_long_exit=(datetime.now() + timedelta(days=3)).strftime("%Y-%m-%dT%H:%M"),
@@ -1287,7 +1299,7 @@ def guard_gate():
 def guard_guest():
     try:
         ph, pe, pm = crypto.plate_columns(KEYS, read_plate())
-        name = read_text("visitor_name", 100, "Visitor name is required")
+        name = read_person_name("visitor_name", 100, "Visitor name is required")
         phone = None
         if request.form.get("phone", "").strip():
             phone = read_field("phone", lambda s: crypto.phone_enc(KEYS, s, "guest_passes.visitor_phone_enc"),
@@ -1312,6 +1324,19 @@ def guard_guest():
         flash(f"Guest pass issued for {name}, vehicle {pm}, valid until {until:%H:%M %d/%m}")
     except (FormError, MySQLError, ValueError) as e:
         flash(f"Could not issue guest pass: {error_text(e)}")
+        return guard_page(guest=request.form)        # keep what was typed, so one mistake is one fix
+    return redirect(url_for("guard_home"))
+
+
+@app.route("/guard/guest/<int:pass_id>/cancel", methods=["POST"])
+@login_required("GUARD")
+def guard_cancel_guest(pass_id):
+    try:
+        with db.request_connection(POOLS["cf_guard"], session["user_id"]) as conn:
+            db.call_proc(conn, "sp_cancel_guest_pass", (session["user_id"], pass_id))
+        flash("Guest pass cancelled")
+    except MySQLError as e:
+        flash(f"Could not cancel the pass: {error_text(e)}")
     return redirect(url_for("guard_home"))
 
 
@@ -1342,7 +1367,7 @@ def guard_parking_area():
         flash("Parking area recorded")
     except (FormError, MySQLError) as e:
         flash(f"Could not record the parking area: {error_text(e)}")
-    return redirect(url_for("guard_home"))
+    return redirect(url_for("guard_home", page=read_id("page"), _anchor="parking-operations"))
 
 
 @app.route("/guard/parking-violation", methods=["POST"])
@@ -1357,7 +1382,7 @@ def guard_parking_violation():
         flash(f"Parking violation #{out[3]} recorded. Contact the owner, then record the notice before any relocation.")
     except (FormError, MySQLError) as e:
         flash(f"Could not record the parking violation: {error_text(e)}")
-    return redirect(url_for("guard_home"))
+    return redirect(url_for("guard_home", page=read_id("page"), _anchor="parking-operations"))
 
 @app.route("/guard/parking-violations/<int:violation_id>/notify", methods=["POST"])
 @login_required("GUARD")

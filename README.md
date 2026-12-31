@@ -8,7 +8,7 @@ COMP3030 – Database and Database Systems · Final Group Project · Fall 2026
 
 ## 📄 Brief Description
 
-VinUniversity currently operates two vehicle gates, and more gates may be opened in the future. In our daily use of the gates, a vehicle has to exit through the same gate it entered, presumably so that nobody can take another person's vehicle. We believe the rule exists because the gates do not share data. It is inconvenient for drivers and gives no support for lending a vehicle to someone else.
+From our daily use, VinUniversity currently operates two vehicle gates; the campus map marks five, and more may be opened in the future. In our daily use of the gates, a vehicle has to exit through the same gate it entered, presumably so that nobody can take another person's vehicle. We believe the rule exists because the gates do not share data. It is inconvenient for drivers and gives no support for lending a vehicle to someone else.
 
 **CampusFlow** replaces this gate-bound control with **one centralized MySQL database shared by every gate**. Access control moves from the *gate* to the *data*: anyone with a valid authorization can take the vehicle out, through any gate.
 
@@ -45,7 +45,7 @@ The campus already uses license plate recognition (LPR) cameras. This project do
   - an **ENTRY code**, for a vehicle not on campus;
   - an **EXIT code**, for a vehicle that already has an open session.
 - FR8. Keep at most one valid access code per vehicle: generating a new code revokes the previous one, and the owner can cancel a code at any time. Codes expire 1 hour after creation and are single-use.
-- FR9. Let guards issue single-use guest passes (one entry and its exit) to visitors, delivery drivers and unregistered vehicles, each with an expiry time.
+- FR9. Let guards issue single-use guest passes (one entry and its exit) to visitors, delivery drivers and unregistered vehicles, each with an expiry time at most 7 days ahead, and cancel a pass that has not been used.
 
 **Entity management (web)**
 
@@ -214,6 +214,7 @@ The figures shown come from synthetic data. The demo accounts are listed under *
     ├── test_concurrency_procs.py # procedure race tests (test plan C1-C9, C11-C17, R27)
     ├── test_audit.py          # triggers: append-only, audit actor and content, locked columns
     ├── test_admin_procs.py    # register vehicle, permit status, lift ban, resolve alert
+    ├── test_parking_policy.py # parking policy: vehicle details, areas, fees, long-stay registration
     ├── test_actor_match.py    # every procedure with a user refuses a caller other than @app_user_id
     ├── test_owner_isolation.py # owners see only their own vehicles, history and codes
     ├── test_permissions.py    # least privilege with the real accounts; login lookup
@@ -238,7 +239,7 @@ python3 setup_demo.py              # .env with random keys, database, accounts, 
 python3 app/web.py                 # http://127.0.0.1:5000
 ```
 
-`setup_demo.py` keeps values already in `.env` and stops if `campusflow` exists. Fresh setup also requires no existing managed MySQL accounts or roles; it checks before any database mutation and fails closed if metadata cannot be inspected. `--reset` is destructive and drops/recreates the database only after the same collision check; it is not a recovery command. Existing databases must not be initialized again. The demo password is `CF_DEMO_PASSWORD` in `.env`. The event scheduler must already be ON.
+`setup_demo.py` keeps values already in `.env` and stops if `campusflow` exists. Fresh setup also requires no existing managed MySQL accounts or roles; it checks before any database mutation and fails closed if metadata cannot be inspected. `--reset` is destructive: it skips this check, drops the database with all its data, and rebuilds it together with the managed accounts and roles. The demo password is `CF_DEMO_PASSWORD` in `.env`. The event scheduler must already be ON.
 
 **Step by step**, the same work by hand:
 

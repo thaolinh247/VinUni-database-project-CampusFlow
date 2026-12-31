@@ -75,7 +75,8 @@ CREATE VIEW v_guard_active_guest_passes AS
 SELECT gp.guest_pass_id, v.plate_masked, gp.visitor_name, pt.name AS person_type,
        gp.issued_at, gp.valid_until,
        EXISTS (SELECT 1 FROM parking_sessions s
-               WHERE s.guest_pass_id = gp.guest_pass_id AND s.exit_time IS NULL) AS on_campus
+               WHERE s.guest_pass_id = gp.guest_pass_id AND s.exit_time IS NULL) AS on_campus,
+       EXISTS (SELECT 1 FROM parking_sessions s WHERE s.guest_pass_id = gp.guest_pass_id) AS used
 FROM guest_passes gp
 JOIN vehicles v      ON v.vehicle_id = gp.vehicle_id
 JOIN person_types pt ON pt.person_type_id = gp.person_type_id

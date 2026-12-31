@@ -72,9 +72,12 @@ def ex(c, sql, args=()):
 # call() plays the backend: it sets @app_user_id to that argument before the call.
 ACTOR_ARG = {
     'sp_create_access_code': 0, 'sp_revoke_access_code': 0, 'sp_issue_guest_pass': 0,
+    'sp_cancel_guest_pass': 0,
     'sp_issue_permit': 0, 'sp_set_permit_status': 0, 'sp_register_vehicle': 0,
     'sp_assign_owner': 0, 'sp_transfer_vehicle': 0, 'sp_lift_blacklist': 0,
     'sp_resolve_alert': 0, 'sp_guard_override_entry': 3, 'sp_guard_override_exit': 3,
+    'sp_register_long_stay': 0, 'sp_set_vehicle_policy': 0, 'sp_set_parking_area': 0,
+    'sp_record_improper_parking': 0, 'sp_notify_parking_violation': 0,
     'sp_owner_vehicles': 0, 'sp_owner_history': 0, 'sp_owner_codes': 0,
 }
 

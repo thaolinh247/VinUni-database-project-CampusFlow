@@ -104,7 +104,7 @@ def preflight_managed_objects(conn, account_host):
 
 def main():
     ap = argparse.ArgumentParser(description='Set up CampusFlow with demo data.')
-    ap.add_argument('--reset', action='store_true', help='drop an existing campusflow database first')
+    ap.add_argument('--reset', action='store_true', help='drop an existing campusflow database, with all its data, and rebuild it and the cf_* accounts')
     ap.add_argument('--no-history', action='store_true', help='skip the synthetic traffic')
     a = ap.parse_args()
     if not shutil.which('mysql'):
@@ -117,7 +117,8 @@ def main():
     config.load_dotenv()
 
     cn = connect(config)
-    preflight_managed_objects(cn, config.account_host())
+    if not a.reset:              # --reset is the explicit request to rebuild, accounts included
+        preflight_managed_objects(cn, config.account_host())
     cur = cn.cursor()
     cur.execute("SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = 'campusflow'")
     exists = cur.fetchone()[0]
@@ -157,7 +158,7 @@ def main():
         sql('views.sql', 'campusflow')
         sql('parking_policy_phase_b.sql', 'campusflow')
         sql('roles.sql', 'campusflow')
-        script('sql/create_accounts.py')
+        script('sql/create_accounts.py', *(['--replace'] if a.reset else []))
         if not a.no_history:                        # before any gate event exists
             script('sim/generate_history.py', '--events', '10000', '--end', f'{now:%Y-%m-%d %H:%M}')
         script('sql/seed_demo.py')

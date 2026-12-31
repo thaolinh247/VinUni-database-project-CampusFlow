@@ -11,6 +11,7 @@ or CF_DB_SOCKET (auto-detected on Linux and macOS), CF_DB_ACCOUNT_HOST (default 
 Running it again changes the passwords to the current values and re-applies the roles.
 Passwords are sent as query parameters, never printed or put on a command line.
 """
+import argparse
 import os
 import sys
 import mysql.connector
@@ -46,8 +47,9 @@ def setup_connection():
     return config.connect(database_name=None)
 
 
-def create_accounts(conn, passwords, host=None):
-    """passwords: login -> password. Logins are fixed names, so only passwords are parameters."""
+def create_accounts(conn, passwords, host=None, replace=False):
+    """passwords: login -> password. Logins are fixed names, so only passwords are parameters.
+    Existing cf_* accounts stop the run, unless replace=True (their passwords are then reset)."""
     host = host or config.account_host()
     cur = conn.cursor()
     try:
@@ -60,7 +62,7 @@ def create_accounts(conn, passwords, host=None):
     if rows is None:
         cur.close()
         raise SystemExit('Application account metadata inspection was inconclusive; refusing account changes.')
-    if rows:
+    if rows and not replace:
         found = ', '.join(f"'{row[0]}'@'{row[1]}'" for row in rows)
         cur.close()
         raise SystemExit('Existing managed application accounts found: ' + found + '. Refusing to modify any account.')
@@ -82,10 +84,13 @@ def drop_accounts(conn, host=None):
 
 
 def main():
+    ap = argparse.ArgumentParser(description='Create the cf_* MySQL accounts from .env.')
+    ap.add_argument('--replace', action='store_true', help='reset the passwords of existing cf_* accounts')
+    a = ap.parse_args()
     load_dotenv()
     pw = passwords_from_env()
     conn = setup_connection()
-    create_accounts(conn, pw)
+    create_accounts(conn, pw, replace=a.replace)
     conn.close()
     print('accounts ready:', ', '.join(ACCOUNTS))
 
