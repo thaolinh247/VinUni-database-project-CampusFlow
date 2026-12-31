@@ -164,6 +164,7 @@ The figures shown come from synthetic data. The demo accounts are listed under *
 │   ├── ERD_giai_thich.md      # ERD explanation (Vietnamese)
 │   ├── test_plan.md           # procedure-level and security test plan
 │   ├── PROJECT_STATUS.md      # what exists, security design, notes for each part
+│   ├── report/                # final report: Markdown source, PDF and build_report.py (see its README)
 │   ├── paper/                 # design document: main.pdf, its LaTeX source and the generated DDL appendices
 │   ├── screenshots/           # web pages shown in this README
 │   ├── benchmark/             # report queries before / after indexes.sql, at 10k and 100k gate events; gate latency

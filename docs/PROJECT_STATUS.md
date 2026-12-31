@@ -20,7 +20,7 @@ and 5 describe the security and testing work of Dec 20-23 (branch `feature/secur
 | Roles and grants | `sql/roles.sql`, `sql/create_accounts.py` | done; five least-privilege roles and login accounts |
 | Application layer | `app/config.py`, `app/crypto.py`, `app/db.py` | done; connection settings, HMAC / AES-GCM, pooled connections per role |
 | Gate simulator | `sim/gate_simulator.py` | done; multi-threaded gate traffic through the real procedures |
-| Tests | `sql/run_all_tests.sh` (13 suites) | 275 automated checks + a simulator run, all passing on MySQL 8.4.2 and 8.0.46 |
+| Tests | `sql/run_all_tests.sh` (13 suites + a simulator run) | 294 automated checks on the database + 14 offline checks of the setup scripts, all passing on MySQL 8.4.2, 8.0.46 and 9.5.0 |
 | Web app (Flask) | `app/web.py`, `app/templates/` | includes parking policy notice/map, guard long-stay registration, area assignment, owner notices and improper-parking reports, admin vehicle classification and relocation records |
 | Scheduled events (FR13 + parking policy) | `sql/jobs.sql`, `sql/events.sql`, `sql/parking_policy.sql` | existing alerts and cleanup plus an idempotent per-period unregistered-overstay ledger |
 | Reports (FR12, FR14, FR15) | `sql/reports_traffic.sql`, `sql/check_reports.sql`, `sim/check_reports.py` | done; 13 report statements match totals recomputed from the base tables at 100k gate events |

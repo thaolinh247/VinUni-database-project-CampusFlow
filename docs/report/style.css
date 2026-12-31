@@ -1,0 +1,47 @@
+@font-face{font-family:"Report Serif";src:url(fonts/Lib-400-normal.ttf)}
+@font-face{font-family:"Report Serif";font-style:italic;src:url(fonts/Lib-400-italic.ttf)}
+@font-face{font-family:"Report Serif";font-weight:700;src:url(fonts/Lib-700-normal.ttf)}
+@font-face{font-family:"Report Mono";src:url(fonts/DejaVuSansMono.ttf)}
+
+@page{size:A4;margin:22mm 23mm 20mm;@bottom-center{content:counter(page);font:7.5pt "Report Serif"}}
+@page cover{margin:0;@bottom-center{content:none}}
+
+body{font:12pt/1.32 "Report Serif","Times New Roman","Liberation Serif",serif;margin:0;text-align:justify;hyphens:auto}
+h2,h3{text-align:left;color:#1F3864;break-after:avoid}
+h2{font-size:14.5pt;border-bottom:.8pt solid #1F3864;padding-bottom:1.5pt;margin:20pt 0 7pt}
+h3{font-size:12pt;margin:12pt 0 4pt}
+p{margin:0 0 6pt}
+ul,ol{margin:4pt 0 7pt;padding-left:18pt}
+li{margin:2pt 0}
+a{color:#1F5FA8;text-decoration:none}
+
+table{border-collapse:collapse;table-layout:fixed;width:100%;font-size:10pt;line-height:1.2;margin:7pt 0;border-top:1pt solid #000;border-bottom:1pt solid #000;text-align:left;hyphens:manual}
+th{border-bottom:.6pt solid #000}
+th,td{padding:2.6pt 6pt;vertical-align:top}
+tr{break-inside:avoid}
+thead{display:table-header-group}
+
+code{font-family:"Report Mono",monospace;font-size:.8em;overflow-wrap:anywhere;hyphens:manual}
+td:first-child code{white-space:nowrap}
+pre{background:#F4F4F4;padding:6pt 8pt;white-space:pre-wrap;line-height:1.3;text-align:left;break-inside:avoid}
+pre code{font-size:7.6pt}
+
+img{max-width:100%;height:auto;display:block;margin:8pt auto;border:.5pt solid #D0D0D0}
+p:has(img){break-after:avoid;break-inside:avoid;margin:0}
+
+.toc{break-after:page}
+.toc h2{margin-top:0}
+.toc p{display:flex;align-items:baseline;margin:0;padding:.6pt 0;text-align:left}
+.toc i{flex:1;border-bottom:.7pt dotted #444;margin:0 4pt}
+.toc a{color:#000}
+.toc .l2{margin-top:6.5pt;font-weight:700}
+.toc .l2 a,.toc .l2 span{color:#1F3864}
+
+.cover{page:cover;break-after:page;height:290mm;box-sizing:border-box;padding-top:32mm;text-align:center;font-size:13pt;line-height:1.35;hyphens:manual}
+.cover img{width:125pt;margin:0 auto 27pt;border:0}
+.cover .course{margin-top:42pt}
+.cover h1{font-size:19pt;line-height:1.3;margin:42pt auto 46pt;padding:20pt 0;width:425pt;border-top:.9pt solid #000;border-bottom:.9pt solid #000;text-wrap:balance}
+.cover .team{margin-top:32pt}
+.cover table{width:auto;table-layout:auto;margin:6pt auto 0;border:0;font-size:13pt;line-height:1.35}
+.cover td{padding:1.7pt 17pt}
+.cover .date{position:absolute;top:739pt;left:0;right:0}
