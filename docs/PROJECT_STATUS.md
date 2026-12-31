@@ -13,7 +13,7 @@ and 5 describe the security and testing work of Dec 20-23 (branch `feature/secur
 
 | Layer | Files | State |
 |---|---|---|
-| Schema (ERD v3.3) | `sql/schema.sql`, `sql/seed_minimal.sql` | done; 17 tables; 15 in BCNF under the unconditional FDs, `vehicles` and `access_codes` in 2NF by choice (`docs/ERD_schema.md`) |
+| Schema (ERD v3.3 + parking-policy extension) | `sql/schema.sql`, `sql/parking_policy.sql`, `sql/seed_minimal.sql` | core schema remains 17 tables; additive parking-policy tables preserve existing rows and audit history (`docs/parking_policy.md`) |
 | Gate and business procedures | `sql/procedures.sql` | done; entry / exit, overrides, access codes, guest passes, permits (issue, suspend / revoke), vehicle registration and sale, bans, alerts |
 | Security triggers | `sql/triggers.sql` | done; append-only logs, audit, locked columns, system actor |
 | Read paths | `sql/views.sql` | done; guard and analyst views, owner procedures, login lookup |
@@ -21,8 +21,8 @@ and 5 describe the security and testing work of Dec 20-23 (branch `feature/secur
 | Application layer | `app/config.py`, `app/crypto.py`, `app/db.py` | done; connection settings, HMAC / AES-GCM, pooled connections per role |
 | Gate simulator | `sim/gate_simulator.py` | done; multi-threaded gate traffic through the real procedures |
 | Tests | `sql/run_all_tests.sh` (13 suites) | 275 automated checks + a simulator run, all passing on MySQL 8.4.2 and 8.0.46 |
-| Web app (Flask) | `app/web.py`, `app/templates/` | done: login, admin (people, vehicles, permits, bans, policies, gates and lanes, dashboard with charts), guard (scan, override, guest pass, alerts), owner (vehicles, access codes as QR images, history), analyst (charts and tables by day, month and year, date and gate filters, CSV export) |
-| Scheduled events (FR13) | `sql/jobs.sql`, `sql/events.sql` | done; OVERSTAY and EXPIRED_PASS alerts, cleanup of expired codes, every minute (T1–T3, C12, R32) |
+| Web app (Flask) | `app/web.py`, `app/templates/` | includes parking policy notice/map, guard long-stay registration, area assignment, owner notices and improper-parking reports, admin vehicle classification and relocation records |
+| Scheduled events (FR13 + parking policy) | `sql/jobs.sql`, `sql/events.sql`, `sql/parking_policy.sql` | existing alerts and cleanup plus an idempotent per-period unregistered-overstay ledger |
 | Reports (FR12, FR14, FR15) | `sql/reports_traffic.sql`, `sql/check_reports.sql`, `sim/check_reports.py` | done; 13 report statements match totals recomputed from the base tables at 100k gate events |
 | Indexes / benchmark | `sql/indexes.sql`, `sim/generate_history.py`, `sim/benchmark.py`, `docs/benchmark/` | done; the first four indexes measured before and after at 10k and 100k gate events, the fifth (`audit_logs`, lane direction history) in `lane_direction_index_mysql84.txt`; the `*_mysql84.txt` files are on MySQL 8.4.2 (used in the design document), the others on 26.7.0 |
 | Gate latency | `sim/gate_simulator.py`, `docs/benchmark/gate_latency_mysql84.txt` | measured with 1 to 32 concurrent clients on MySQL 8.4.2 |

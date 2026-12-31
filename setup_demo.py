@@ -67,6 +67,41 @@ def connect(config):
         raise SystemExit(f'Login failed: {e.msg}')
 
 
+MANAGED_ROLES = ('r_guard', 'r_owner', 'r_admin', 'r_analyst', 'r_auth')
+MANAGED_ACCOUNTS = ('cf_definer', 'cf_guard', 'cf_owner', 'cf_admin', 'cf_analyst', 'cf_auth')
+
+
+def preflight_managed_objects(conn, account_host):
+    """Fail closed if setup would alter any pre-existing managed account or role."""
+    names = MANAGED_ROLES + MANAGED_ACCOUNTS
+    placeholders = ','.join(['%s'] * len(names))
+    try:
+        cur = conn.cursor()
+        cur.execute(f"SELECT User, Host FROM mysql.user WHERE User IN ({placeholders})", names)
+        rows = cur.fetchall()
+        cur.close()
+    except Exception as exc:
+        raise SystemExit('Cannot safely inspect managed MySQL accounts and roles; metadata access '
+                         'is required before setup. No database changes were made.') from exc
+    if rows is None:
+        raise SystemExit('Managed-account metadata inspection was inconclusive; setup stopped before changes.')
+    found = set()
+    for row in rows:
+        try:
+            user, host = row[0], row[1]
+        except (TypeError, IndexError, KeyError):
+            raise SystemExit('Managed-account metadata inspection returned an invalid result; setup stopped.')
+        if user in MANAGED_ROLES:
+            found.add(f'role {user}')
+        elif user == 'cf_definer' and host == 'localhost':
+            found.add("account 'cf_definer'@'localhost'")
+        elif user in MANAGED_ACCOUNTS and host == account_host:
+            found.add(f"account '{user}'@'{host}'")
+    if found:
+        raise SystemExit('Fresh setup requires a MySQL server without these managed objects: '
+                         + ', '.join(sorted(found)) + '. No existing account, role, grant, or password was changed.')
+
+
 def main():
     ap = argparse.ArgumentParser(description='Set up CampusFlow with demo data.')
     ap.add_argument('--reset', action='store_true', help='drop an existing campusflow database first')
@@ -82,6 +117,7 @@ def main():
     config.load_dotenv()
 
     cn = connect(config)
+    preflight_managed_objects(cn, config.account_host())
     cur = cn.cursor()
     cur.execute("SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = 'campusflow'")
     exists = cur.fetchone()[0]
@@ -99,28 +135,45 @@ def main():
     client = ['mysql', *config.mysql_cli_args()]
 
     def sql(name, *database):
-        print('  sql/' + name)
+        stage = 'sql/' + name
+        print('  ' + stage, flush=True)
         with open(os.path.join(ROOT, 'sql', name), 'rb') as f:
-            subprocess.run([*client, *database], stdin=f, env=env, stdout=subprocess.DEVNULL, check=True)
+            try: subprocess.run([*client, *database], stdin=f, env=env, stdout=subprocess.DEVNULL, check=True)
+            except subprocess.CalledProcessError as e: raise RuntimeError(f'{stage} failed (exit {e.returncode})') from e
 
     def script(path, *args):
-        print('  ' + path)
-        subprocess.run([sys.executable, os.path.join(ROOT, path), *args], env=env, check=True)
+        print('  ' + path, flush=True)
+        try: subprocess.run([sys.executable, os.path.join(ROOT, path), *args], env=env, check=True)
+        except subprocess.CalledProcessError as e: raise RuntimeError(f'{path} failed (exit {e.returncode})') from e
 
     try:
         sql('schema.sql')
         sql('seed_minimal.sql')
-        for name in ('procedures', 'jobs', 'triggers', 'views', 'roles'):    # roles.sql last
-            sql(name + '.sql', 'campusflow')
+        # Phase A adds columns referenced by the base stored procedures.
+        script('sql/apply_parking_policy.py', 'apply')
+        sql('procedures.sql', 'campusflow')
+        sql('triggers.sql', 'campusflow')
+        sql('jobs.sql', 'campusflow')
+        sql('views.sql', 'campusflow')
+        sql('parking_policy_phase_b.sql', 'campusflow')
+        sql('roles.sql', 'campusflow')
         script('sql/create_accounts.py')
         if not a.no_history:                        # before any gate event exists
             script('sim/generate_history.py', '--events', '10000', '--end', f'{now:%Y-%m-%d %H:%M}')
         script('sql/seed_demo.py')
         sql('indexes.sql', 'campusflow')
+        event_conn = config.connect(database_name=None)
+        cur = event_conn.cursor()
+        cur.execute("SELECT @@GLOBAL.event_scheduler")
+        scheduler = cur.fetchone()
+        cur.close()
+        event_conn.close()
+        if not scheduler or str(scheduler[0]).upper() != 'ON':
+            raise RuntimeError('event_scheduler is OFF; enable it separately before deploying events (setup did not change it)')
         sql('events.sql', 'campusflow')
-    except subprocess.CalledProcessError as e:
-        raise SystemExit(f'Stopped: the last step failed (exit code {e.returncode}). '
-                         'Fix the error above, then run again with --reset.')
+        sql('parking_policy_events.sql', 'campusflow')
+    except (subprocess.CalledProcessError, RuntimeError) as e:
+        raise SystemExit(f'Setup stopped at {e}. Inspect the database state before deciding how to recover; setup did not resume or clean up.')
     print('\nReady. Start the web app:  python3 app/web.py\n'
           'Open http://127.0.0.1:5000 and log in as demo.admin, demo.guard, demo.owner1 or demo.analyst.\n'
           'Password: CF_DEMO_PASSWORD in .env')

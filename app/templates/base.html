@@ -16,11 +16,13 @@
             ('admin_vehicles', 'Vehicles', ['admin_vehicle_owner']),
             ('admin_permits', 'Permits', []),
             ('admin_gates', 'Gates & lanes', ['admin_lane_deactivate']),
+            ('admin_parking', 'Parking policy', ['admin_parking_relocation']),
             ('admin_policies', 'Policies', ['admin_policy_create', 'admin_policy_deactivate', 'admin_policy_delete']),
             ('admin_blacklist', 'Blacklist', [])],
-  'GUARD': [('guard_home', 'Gate', ['guard_gate', 'guard_guest'])],
-  'OWNER': [('owner_home', 'My vehicles', []), ('owner_codes', 'Access codes', []), ('owner_history', 'History', [])],
-  'ANALYST': [('analyst_home', 'Overview', [])],
+  'GUARD': [('guard_home', 'Gate & parking', ['guard_gate', 'guard_guest', 'guard_parking_registration', 'guard_parking_area', 'guard_parking_violation', 'guard_notify_parking_violation']),
+            ('parking_policy', 'Policy notice', [])],
+  'OWNER': [('owner_home', 'My vehicles', []), ('owner_codes', 'Access codes', []), ('owner_history', 'History', []), ('parking_policy', 'Parking policy', [])],
+  'ANALYST': [('analyst_home', 'Overview', []), ('parking_policy', 'Parking policy', [])],
 } %}
 <header>
   <div class="cf-topbar">

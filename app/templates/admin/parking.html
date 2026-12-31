@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block content %}
+<div class="cf-page-header"><div><h1 class="cf-page-title">Parking Policy Operations</h1>
+  <p class="cf-page-subtitle">Advance registrations, designated areas, reported violations and relocation costs.</p></div>
+  <a class="btn btn-outline-primary" href="{{ url_for('parking_policy') }}">View policy notice</a>
+</div>
+<h2 class="cf-section-title">Designated parking areas</h2>
+<div class="cf-table-wrap"><table class="table"><thead><tr><th>Code</th><th>Area</th><th>Designation</th><th>Status</th></tr></thead><tbody>
+{% for a in areas %}<tr><td>{{ a.area_code }}</td><td>{{ a.area_name }}</td><td>{{ a.area_type|replace('_',' ')|title }}</td><td>{{ ui.status(a.status) }}</td></tr>
+{% else %}<tr><td colspan="4" class="text-muted">No areas configured</td></tr>{% endfor %}
+</tbody></table></div>
+<h2 class="cf-section-title">Advance registrations</h2>
+<div class="cf-table-wrap"><table class="table"><thead><tr><th>ID</th><th>Plate</th><th>Registered</th><th>Notice deadline</th><th>Planned stay</th><th>Session</th><th>Guard</th></tr></thead><tbody>
+{% for r in registrations %}<tr><td>{{ r.registration_id }}</td><td>{{ ui.plate(r.plate_masked) }}</td><td>{{ ui.when(r.registered_at) }}</td><td>{{ ui.when(r.notice_deadline_at) }}</td><td>{{ ui.when(r.expected_entry_at) }} – {{ ui.when(r.expected_exit_at) }}</td><td>{{ r.session_id or 'Pending entry' }}</td><td>{{ r.registered_by }}</td>
+{% else %}<tr><td colspan="7" class="text-muted">No registrations</td></tr>{% endfor %}
+</tbody></table></div>
+<h2 class="cf-section-title">Violation ledger</h2>
+<div class="cf-table-wrap"><table class="table"><thead><tr><th>ID</th><th>Plate</th><th>Type</th><th>Period</th><th>Notified</th><th>Fee</th><th>Relocation</th></tr></thead><tbody>
+{% for v in violations %}<tr><td>{{ v.violation_id }}</td><td>{{ ui.plate(v.plate_masked) }}</td><td>{{ v.violation_type|replace('_',' ')|title }}{% if v.details %}<div class="small text-muted">{{ v.details }}</div>{% endif %}</td><td>{{ v.period_no }}</td><td>{{ ui.when(v.notified_at) }}</td><td>VND {{ '{:,}'.format(v.fee_vnd) }}<div class="small text-muted">{{ v.fee_fund }}</div></td><td>
+{% if not v.notified_at %}<span class="text-muted">Owner notice required</span>
+{% elif v.relocated_at %}{{ ui.when(v.relocated_at) }}<div class="small">Owner cost: VND {{ '{:,}'.format(v.relocation_cost_vnd) }}</div>
+{% else %}<form method="post" action="{{ url_for('admin_parking_relocation', violation_id=v.violation_id) }}" class="d-flex flex-wrap gap-1">
+  <input class="form-control form-control-sm" type="datetime-local" name="relocated_at" aria-label="Relocation time" required>
+  <input class="form-control form-control-sm" type="number" min="0" name="relocation_cost_vnd" placeholder="Cost (VND)" aria-label="Relocation cost in VND" required>
+  <button class="btn btn-sm btn-outline-secondary">Record relocation</button></form>{% endif %}</td></tr>
+{% else %}<tr><td colspan="7" class="text-muted">No violations recorded</td></tr>{% endfor %}
+</tbody></table></div>
+{% endblock %}

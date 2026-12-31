@@ -50,6 +50,20 @@ def create_accounts(conn, passwords, host=None):
     """passwords: login -> password. Logins are fixed names, so only passwords are parameters."""
     host = host or config.account_host()
     cur = conn.cursor()
+    try:
+        cur.execute("SELECT User, Host FROM mysql.user WHERE User IN (%s,%s,%s,%s,%s) AND Host=%s",
+                    (*ACCOUNTS.keys(), host))
+        rows = cur.fetchall()
+    except Exception as exc:
+        cur.close()
+        raise SystemExit('Cannot safely inspect existing application accounts; refusing to modify credentials.') from exc
+    if rows is None:
+        cur.close()
+        raise SystemExit('Application account metadata inspection was inconclusive; refusing account changes.')
+    if rows:
+        found = ', '.join(f"'{row[0]}'@'{row[1]}'" for row in rows)
+        cur.close()
+        raise SystemExit('Existing managed application accounts found: ' + found + '. Refusing to modify any account.')
     for login, role in ACCOUNTS.items():
         acct = f"'{login}'@'{host}'"
         cur.execute(f"CREATE USER IF NOT EXISTS {acct} IDENTIFIED BY %s", (passwords[login],))

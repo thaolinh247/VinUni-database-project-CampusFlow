@@ -106,6 +106,10 @@ Physical ERD: [`docs/erd/campusflow_physical_erd.png`](docs/erd/campusflow_physi
 | Guests & restrictions | `guest_passes` | Single-use passes issued by guards to ownerless vehicles, with minimal visitor details |
 | | `blacklist` | Vehicles banned from entering, by plate, for a period |
 | Gate activity | `parking_sessions` | One visit: entry/exit lane and time, authorization (permit XOR guest pass), credentials used, policy applied |
+| Parking policy | `parking_areas` | Designated car, motorbike, EV, charging and dormitory area categories |
+| | `parking_registrations` | Visit-specific advance long-stay registration, linked to its gate session |
+| | `parking_area_assignments` | Append-only parking-area history for each session |
+| | `parking_violations` | Fee snapshots, overstay periods, owner notices and relocation costs |
 | | `gate_events` | Append-only log of every gate request, accepted or rejected, including guard overrides |
 | Monitoring | `alerts` | DUPLICATE_ENTRY, EXIT_WITHOUT_SESSION, OVERSTAY, EXPIRED_PASS, BLACKLIST_HIT, MANUAL_OVERRIDE |
 | | `audit_logs` | Administrative data changes |
@@ -120,6 +124,7 @@ Main design decisions:
 - **Policy management (Admin).** Policy rule fields are immutable after creation; create a new policy to replace a rule. A policy referenced by a parking session cannot be deleted, but it can be deactivated. Old policies remain in the database for historical session references. When matching policies tie on priority, DENY wins, then the rule matching the most dimensions (person type, vehicle type and gate); a remaining tie uses the lowest policy ID. Deactivation changes status only.
 - **Gate and lane management (Admin).** Creating a gate and its default lanes is one transaction: it creates exactly one active IN lane and one active OUT lane, and rolls back the gate if either lane insert fails. Admins can add more lanes, rename or deactivate lanes, and change direction between IN and OUT. Direction changes are audited with the old and new direction, time and Admin actor; the lane's gate cannot be changed. Historical sessions keep their original lane references. The analytics events view uses direction-change audit history to report a lane's direction at event time.
 - **OUT lane deactivation.** The Admin page shows the current count of vehicles inside campus. Deactivation is blocked when vehicles remain inside and no other OUT lane is open. An OUT lane is open when both the lane and its gate are active; another OUT lane of the same gate counts. Changing an active OUT lane to IN is blocked in the same case. Every deactivation asks for confirmation.
+- **Parking policy (effective 4 January 2027).** See [`docs/parking_policy.md`](docs/parking_policy.md) for the additive upgrade and operational mapping. Guards record area assignments, advance registrations, each improper-parking incident and owner notices; the scheduled job creates one unregistered-overstay fee per period. Admins see fee snapshots and can record post-notice relocation costs. Electric/service classifications, encrypted car contact phones and resident-student status use the existing permissions and audit rules.
 - **An inactive owner's vehicle cannot enter** by card, code or guard override (`OWNER_INACTIVE`); if it is already on campus it can still leave.
 - **Exit is never blocked by an expired permit or pass.** A vehicle whose permit or pass expired while on campus can still leave; only revoked or suspended credentials are rejected. Alerts never block exit.
 
@@ -188,7 +193,11 @@ The figures shown come from synthetic data. The demo accounts are listed under *
     ├── procedures.sql         # stored procedures: gate entry/exit, overrides, access codes, guest passes,
     │                          #   permits (issue / status), vehicle registration and sales, bans, alerts
     ├── jobs.sql               # scheduled jobs (FR13): overstay / expired-pass alerts, expired codes
-    ├── events.sql             # runs the jobs every minute
+    ├── events.sql             # session alerts and expired-code cleanup events
+    ├── apply_parking_policy.py # state-based Phase A schema/data migration runner
+    ├── parking_policy_phase_b.sql # policy procedures, triggers, views and definer grants
+    ├── parking_policy_events.sql # parking-policy overstay event only
+    ├── parking_policy.sql     # historical combined source; not used by supported setup
     ├── triggers.sql           # system actor, append-only logs, locked columns, audit_logs
     ├── views.sql              # guard / analyst views, owner read procedures, login lookup
     ├── indexes.sql            # indexes for the report queries, loaded after the data
@@ -229,7 +238,7 @@ python3 setup_demo.py              # .env with random keys, database, accounts, 
 python3 app/web.py                 # http://127.0.0.1:5000
 ```
 
-`setup_demo.py` keeps values already in `.env` and stops if the database `campusflow` exists; `--reset` drops it and builds a new one. The demo password is `CF_DEMO_PASSWORD` in `.env`.
+`setup_demo.py` keeps values already in `.env` and stops if `campusflow` exists. Fresh setup also requires no existing managed MySQL accounts or roles; it checks before any database mutation and fails closed if metadata cannot be inspected. `--reset` is destructive and drops/recreates the database only after the same collision check; it is not a recovery command. Existing databases must not be initialized again. The demo password is `CF_DEMO_PASSWORD` in `.env`. The event scheduler must already be ON.
 
 **Step by step**, the same work by hand:
 
@@ -237,18 +246,18 @@ python3 app/web.py                 # http://127.0.0.1:5000
 pip install -r requirements.txt
 cp .env.example .env          # then fill in keys and passwords (see the comments in the file)
 
-# 1. Build the database (WARNING: drops any existing `campusflow` database).
-#    Order matters: roles.sql must run last, and again after any reload of
-#    procedures.sql or views.sql (reloading them drops their grants).
+# 1. Fresh install only (WARNING: schema.sql drops any existing `campusflow` database).
+#    setup_demo.py performs a server-account/role collision check before mutation.
 mysql -u root -p < sql/schema.sql
 mysql -u root -p < sql/seed_minimal.sql
+python3 sql/apply_parking_policy.py apply
 mysql -u root -p campusflow < sql/procedures.sql
-mysql -u root -p campusflow < sql/jobs.sql
 mysql -u root -p campusflow < sql/triggers.sql
+mysql -u root -p campusflow < sql/jobs.sql
 mysql -u root -p campusflow < sql/views.sql
+mysql -u root -p campusflow < sql/parking_policy_phase_b.sql
 mysql -u root -p campusflow < sql/roles.sql
 python3 sql/create_accounts.py   # cf_guard, cf_owner, cf_admin, cf_analyst, cf_auth from .env
-mysql -u root -p campusflow < sql/events.sql   # runs the jobs every minute; leave it out before running a suite by hand
 
 # Optional: twelve months of synthetic traffic ending now, so that the dashboards and reports have data.
 # Run it before seed_demo.py and before any gate scan: it needs a database without gate events.
@@ -256,9 +265,10 @@ python3 sim/generate_history.py --events 10000 --end "$(date '+%Y-%m-%d %H:%M')"
 
 # Optional: demo data (5 web accounts, vehicles, cards, permits, guest passes; CF_DEMO_PASSWORD in .env).
 python3 sql/seed_demo.py
-
-# Indexes for the report queries. Run once per rebuild, after loading data.
+# Indexes follow the data load.
 mysql -u root -p campusflow < sql/indexes.sql
+mysql -u root -p campusflow < sql/events.sql
+mysql -u root -p campusflow < sql/parking_policy_events.sql
 
 # 2. All tests (drops and rebuilds `campusflow`; replaces the cf_* accounts, then restores them from .env)
 MYSQL="mysql -u root -p" bash sql/run_all_tests.sh
@@ -309,6 +319,8 @@ Between 22:00 and 06:00 the sample policies close the Side gate for entry; use t
 `--seed N` repeats the same plates and cards, so with the keys from `.env` a second run with the same seed needs a clean database (step 1 again); otherwise it stops with a `Duplicate entry` error. Without `--seed`, or with `--ephemeral-keys`, no reset is needed.
 
 The MySQL server must run in campus local time (`time_zone = '+07:00'`, see the conventions in `schema.sql`); access policies compare `NOW()` with local opening hours.
+
+The 4 January 2027 parking policy is implemented in [`docs/parking_policy.md`](docs/parking_policy.md). Fresh setup uses the Phase A runner, then Phase B and its separate event file; do not execute the historical combined `sql/parking_policy.sql`. For an existing database, do not rerun `setup_demo.py`; Phase A, Phase B and the parking event have already been separately deployed and verified on the current database. Do not casually rerun `roles.sql` or `events.sql`, which rebuild role grants and replace their managed events respectively. The event scheduler must already be ON. The one-working-day calculation excludes weekends; the notice does not define a holiday calendar.
 
 To run one suite by hand, rebuild with step 1, then `python3 sql/run_tests.py sql/test_constraints.sql`, `python3 sql/test_concurrency_db.py`, or any of the other `test_*.py` files (suites 3-11 in `run_all_tests.sh` can share one database).
 

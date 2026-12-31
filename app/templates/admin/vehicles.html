@@ -29,20 +29,24 @@
 
 <form method="post" class="cf-panel is-action row g-3 mx-0 mb-4 align-items-end">
   <h2 class="cf-panel-title col-12 mb-0">Register a vehicle</h2>
-  <div class="col-md-3"><label class="form-label" for="n_plate">Plate</label><input class="form-control" id="n_plate" name="plate" placeholder="51A-12345" required></div>
-  <div class="col-md-3">
+  <div class="col-md-2"><label class="form-label" for="n_plate">Plate</label><input class="form-control" id="n_plate" name="plate" placeholder="51A-12345" required></div>
+  <div class="col-md-2">
     <label class="form-label" for="n_type">Vehicle type</label>
     <select class="form-select" id="n_type" name="vehicle_type_id">
       {% for t in vtypes %}<option value="{{ t.vehicle_type_id }}">{{ t.name }}</option>{% endfor %}
     </select>
   </div>
-  <div class="col-md-4">
+  <div class="col-md-3">
     <label class="form-label" for="n_owner">Owner</label>
     <select class="form-select" id="n_owner" name="owner_person_id" required>
       {% for p in people %}<option value="{{ p.person_id }}">{{ p.full_name }} (#{{ p.person_id }})</option>{% endfor %}
     </select>
   </div>
-  <div class="col-md-2"><button class="btn btn-primary w-100">Register</button></div>
+  <div class="col-md-2"><label class="form-check"><input class="form-check-input" type="checkbox" name="is_electric"><span class="form-check-label">Electric</span></label></div>
+  <div class="col-md-2"><label class="form-label" for="n_service">Service</label><select class="form-select" id="n_service" name="campus_service"><option value="NONE">None</option><option value="TAXI">Taxi</option><option value="MOTORBIKE_TAXI">Motorbike taxi</option><option value="RIDE_HAILING">Ride-hailing</option></select></div>
+  <div class="col-md-2"><label class="form-label" for="n_battery">Battery type</label><input class="form-control" id="n_battery" name="battery_type" maxlength="80"></div>
+  <div class="col-md-2"><label class="form-label" for="n_charger">Compatible charger</label><input class="form-control" id="n_charger" name="required_charger_type" maxlength="80"></div>
+  <div class="col-md-1"><button class="btn btn-primary w-100">Add</button></div>
 </form>
 
 {% macro sort_link(col, label) -%}
@@ -60,6 +64,7 @@
       <th>{{ sort_link('plate', 'Plate') }}</th>
       <th>{{ sort_link('type', 'Type') }}</th>
       <th>{{ sort_link('owner', 'Owner') }}</th>
+      <th>Power / service</th>
       <th>{{ sort_link('status', 'Status') }}</th>
       <th></th>
     </tr>
@@ -71,11 +76,12 @@
       <td>{{ ui.plate(v.plate_masked) }}</td>
       <td>{{ v.vehicle_type }}</td>
       <td>{{ v.owner_name or '(guest vehicle)' }}</td>
+      <td>{{ 'Electric' if v.is_electric else 'Non-electric' }}{% if v.campus_service != 'NONE' %}<div class="small text-muted">{{ v.campus_service|replace('_',' ')|title }}</div>{% endif %}{% if v.battery_type %}<div class="small text-muted">Battery: {{ v.battery_type }}</div>{% endif %}{% if v.required_charger_type %}<div class="small text-muted">Charger: {{ v.required_charger_type }}</div>{% endif %}</td>
       <td>{{ ui.status(v.status) }}</td>
-      <td>{% if v.status == 'ACTIVE' %}<a href="{{ url_for('admin_vehicle_owner', vid=v.vehicle_id) }}">Change owner</a>{% endif %}</td>
+      <td>{% if v.status == 'ACTIVE' %}<a href="{{ url_for('admin_vehicle_parking_policy', vid=v.vehicle_id) }}">Parking details</a><br><a href="{{ url_for('admin_vehicle_owner', vid=v.vehicle_id) }}">Change owner</a>{% endif %}</td>
     </tr>
   {% else %}
-    <tr><td colspan="6" class="text-muted">No vehicles found</td></tr>
+    <tr><td colspan="7" class="text-muted">No vehicles found</td></tr>
   {% endfor %}
   </tbody>
 </table></div>
