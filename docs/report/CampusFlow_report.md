@@ -14,13 +14,15 @@ date: Hanoi, December 2026
 
 ### 1.1 Problem and solution
 
-VinUniversity operates two vehicle gates. In our daily use of the gates, a vehicle must leave through the gate it entered, which suggests that the gates do not share data. This is inconvenient for drivers, and an owner cannot easily lend a vehicle to someone else.
+In our daily use, VinUniversity operates two vehicle gates; its campus map marks five. A vehicle must leave through the gate it entered, which suggests that the gates do not share data. This is our own observation, not a confirmed rule. This is inconvenient for drivers, and an owner cannot easily lend a vehicle to someone else.
 
 CampusFlow replaces this rule with one MySQL database shared by every gate. Authorization is attached to the vehicle and its current parking session, not to a gate. A vehicle can leave through any active gate with the owner’s **card**, a short-lived single-use **access code** that the owner creates for another driver, or a **guest pass** issued by a guard.
 
 Sharing the data creates the central technical problem of the project: two gates may act on the same vehicle at the same instant, and the database must still hold exactly one correct state (Section 3.3).
 
-The project does not cover camera or card-reader hardware (a simulator calls the same stored procedures instead) or parking slot allocation. The platform is MySQL 8.4 LTS with Python Flask.
+A university notice also introduces parking rules from 4 January 2027. The system therefore records parking areas, advance registrations of long stays, and violations with their fees.
+
+The project does not cover camera or card-reader hardware (a simulator calls the same stored procedures instead), or the allocation and capacity of parking slots. The platform is MySQL 8.4 LTS with Python Flask.
 
 ### 1.2 Requirements
 
@@ -29,8 +31,9 @@ The system serves four roles: guard, vehicle owner, administrator and analyst.
 | Group | Functional requirements |
 |--|--------|
 | Gate operations | Identify a vehicle by plate and accept a card, code or guest pass; check bans, validity and access policies; reject a duplicate entry and raise an alert; allow exit through any gate; let a guard override with a reason; process a retried request once |
-| Codes and passes | Owners issue ENTRY and EXIT codes, one outstanding code per vehicle, valid for one hour; guards issue guest passes with an expiry time |
-| Management | Create, search, update and deactivate people, vehicles, permits, policies, gates and bans; owners view their history |
+| Codes and passes | Owners issue ENTRY and EXIT codes, one outstanding code per vehicle, valid for one hour; guards issue guest passes with an expiry time, and cancel unused ones |
+| Management | Create and search people, vehicles, permits, policies, gates and bans; update or deactivate them where the business rules allow; owners view their history |
+| Parking policy | Guards record parking areas, long-stay registrations and improper parking; the system records unregistered stays over 24 hours; campus taxis must be electric to enter |
 | Monitoring and analytics | Vehicles on campus, overstays and expired passes; daily, monthly and yearly statistics; peak hours, dwell time, cross-gate exits and deliveries |
 | Authentication | Role-based login |
 
@@ -38,7 +41,7 @@ The system serves four roles: guard, vehicle owner, administrator and analyst.
 |---|--------|
 | Consistency and concurrency | The invariants of Table 1 hold even when gates race; different vehicles are processed in parallel |
 | Security | Least privilege per role; no complete licence plate, card identifier, access code or password is stored in plain text |
-| Auditability | Gate requests and administrative changes are logged, and the logs are append-only |
+| Auditability | Gate requests, administrative changes and parking records are logged, and the logs are append-only |
 | Performance | Reports are measured before and after indexing at 10,000 and 100,000 gate events |
 | Reproducibility | The whole system can be rebuilt from scripts |
 
@@ -49,16 +52,13 @@ The system serves four roles: guard, vehicle owner, administrator and analyst.
 - **Bans.** A ban follows the plate. It is stored for one vehicle record, but every check looks for bans on any record with the same plate digest, so a sale does not remove it. A ban blocks entry, even by guard override, but never exit.
 - **Policies.** Policies are checked at entry only. The highest priority wins, then DENY before ALLOW, then the more specific policy. If no policy matches, entry is allowed.
 - **Expiry on campus.** A permit or pass that expires during a visit does not trap the vehicle. A suspended or revoked one blocks exit until a guard overrides.
+- **Long stays.** For entries from 4 January 2027, a stay over 24 hours must be registered in advance. Each started 24-hour period beyond the limit, or beyond the registered exit, adds a fee of VND 120,000 for a car or VND 50,000 for a motorbike. The vehicle of a resident student is exempt while it is recorded in the dormitory lot.
 
 ## 2. Database Design
 
 ### 2.1 Entity-relationship model
 
-The model has 17 entity types and 36 relationship types. The **parking session** is the central entity: it links a vehicle, the credential that authorized it, and the lanes it used. The exit lane may belong to a different gate, which is the case the current gates do not support. Appendix B shows every attribute and relationship.
-
-<img src="figures/fig1_erd_overview.png" width="413" alt="erd overview">
-
-*Figure 1. ERD overview: all 17 entity types and the 25 main relationships, in crow’s foot notation.*
+The model has 21 entity types and 45 relationship types: a core of 17 entity types, and four added for the parking policy. The **parking session** is the central entity: it links a vehicle, the credential that authorized it, and the lanes it used. The exit lane may belong to a different gate, which is the case the current gates do not support. Appendix B shows every attribute and relationship.
 
 | Group | Tables | Purpose |
 |---|-----|-----|
@@ -68,25 +68,34 @@ The model has 17 entity types and 36 relationship types. The **parking session**
 | Guests and restrictions | `guest_passes`, `blacklist` | Visitors, deliveries and banned plates |
 | Gate activity | `parking_sessions`, `gate_events` | One row per visit; one row per gate request |
 | Monitoring | `alerts`, `audit_logs` | Anomalies and administrative changes |
+| Parking policy | `parking_areas`, `parking_registrations`, `parking_area_assignments`, `parking_violations` | Areas, long-stay registrations, where each vehicle parked, and fees |
+
+<img src="figures/fig1_erd_overview.png" width="430" alt="erd overview">
+
+*Figure 1. ERD overview: all 21 entity types and 30 of the 45 relationships, in crow’s foot notation.*
 
 Three decisions shaped the design. Cards and access codes are separate tables, because a card belongs to a person for years and a code belongs to a vehicle for one hour. The gate of a session is derived through its lane, so a request in the wrong direction can be detected. A session keeps the person type and time limit in force when it began, so later changes do not rewrite old statistics.
 
 ### 2.2 Normalization
 
-We analysed all 17 relations against the functional dependencies that follow from the business rules. All attributes are atomic (1NF), and no attribute depends on part of a composite candidate key (2NF). The analysis covers base attributes only: generated columns are derived from the same row and exist to enforce constraints. Fifteen relations are in BCNF [1]; Appendix C lists the candidate keys and normal form of each. Two are deliberately left in 2NF:
+We analysed all 21 relations against the functional dependencies that follow from the business rules. All attributes are atomic (1NF). The analysis covers base attributes only: generated columns are derived from the same row and exist to enforce constraints. Sixteen relations are in BCNF [1]; Appendix C lists the candidate keys and normal form of each. Five are deliberately left below 3NF:
 
 | Relation | Dependency that breaks 3NF | Why it is kept |
-|---|-------|----------|
+|---------|----------|---------------|
 | `vehicles` | `plate_hmac` → `plate_enc`, `plate_masked`, `vehicle_type_id` | A plate repeats only after a sale. A separate table would add a join and a lock to every gate request |
 | `access_codes` | `created_at` → `expires_at` (always one hour) | A scan compares one stored value, and a future change of lifetime would not alter codes already issued |
+| `parking_registrations` | `expected_entry_at` → `notice_deadline_at` | A later change of the working-day rule would not alter registrations already filed |
+| `parking_area_assignments`, `parking_violations` | `session_id` → `vehicle_id` | The vehicle of a record is found without joining the sessions. A composite foreign key to `parking_sessions` rejects a wrong copy |
 
-The first dependency holds although each AES-GCM encryption gives a different ciphertext. A second record for a plate is created only by a sale, and `sp_transfer_vehicle` copies the ciphertext, the masked plate and the vehicle type from the old record.
+The first four relations are in 2NF. `parking_violations` is only in 1NF, because `session_id` is part of its candidate key {`session_id`, `violation_type`, `period_no`}.
+
+The dependency in `vehicles` holds although each AES-GCM encryption gives a different ciphertext. A second record for a plate is created only by a sale, and `sp_transfer_vehicle` copies the ciphertext, the masked plate and the vehicle type from the old record.
 
 Some values are also stored where a rule needs them. For example, a session stores `vehicle_id` because the key that enforces invariant I1 uses it. Composite foreign keys keep this copy consistent with the permit, pass or code.
 
 ### 2.3 Keys and constraints
 
-The schema declares 17 primary keys, 37 foreign keys, 23 unique keys and 23 CHECK constraints. (`alerts` has two foreign keys to `gate_events`, drawn as one of the 36 relationships.) The most important technique enforces “at most one” through a generated column [2]. A unique index accepts any number of NULLs, so a column that is 1 while a session is open and NULL otherwise restricts only the open sessions:
+The schema declares 21 primary keys, 46 foreign keys, 28 unique keys and 31 CHECK constraints. (`alerts` has two foreign keys to `gate_events`, drawn as one of the 45 relationships.) The most important technique enforces “at most one” through a generated column [2]. A unique index accepts any number of NULLs, so a column that is 1 while a session is open and NULL otherwise restricts only the open sessions:
 
 ```
 CREATE TABLE parking_sessions (
@@ -107,6 +116,7 @@ CREATE TABLE parking_sessions (
 | I5. A request is processed at most once | `UNIQUE (request_id)` and a request fingerprint |
 | I6. The gate and audit logs are append-only | Triggers reject UPDATE and DELETE |
 | I7. An EXIT code closes only the session it was issued for | Closing a session revokes the outstanding EXIT code in the same transaction |
+| I8. A vehicle has at most one unused long-stay registration; an overstay period is recorded once | `UNIQUE (pending_vehicle_id)`, a generated column; `UNIQUE (session_id, violation_type, period_no)` |
 
 *Table 1. Invariants and their enforcement.*
 
@@ -118,13 +128,13 @@ I7 needs no session column in `access_codes`. An EXIT code can be issued only wh
 
 | Object | Count | Purpose |
 |---|-|---------|
-| Views | 10 | Seven guard views with masked plates; three analyst views without any person or vehicle identifier |
-| Stored procedures | 23 | Entry, exit and override; codes and passes; registration, sale, permits and bans; login; five internal procedures |
+| Views | 14 | Eleven guard views, with plates masked and telephone numbers encrypted; three analyst views without any person or vehicle identifier |
+| Stored procedures | 31 | Entry, exit and override; codes and passes; registration, sale, permits and bans; alerts; owner pages; parking policy; login; seven internal procedures |
 | Stored functions | 3 | Helpers for the procedures and triggers |
-| Triggers | 49 | 27 write the audit log, 12 protect fixed columns, 6 check integrity rules, 4 keep the logs append-only |
-| Scheduled events | 2 | Every minute, raise overstay and expired-pass alerts and revoke expired codes |
+| Triggers | 64 | 34 write the audit log, 16 protect fixed columns and past records, 6 check integrity rules, 6 keep logs and area history append-only, 2 apply the long-stay rule at entry and exit |
+| Scheduled events | 3 | Every minute, raise overstay and expired-pass alerts, revoke expired codes, and record unregistered long stays |
 
-Every gate operation and every change that spans several tables goes through a procedure. For example, `sp_transfer_vehicle` records a sale in one transaction: it checks that the vehicle is off campus and not banned, revokes its permits and code, retires the old row and inserts the row of the new owner.
+Every gate operation goes through a procedure, and so does every change to a permit, code, pass, session or vehicle owner. For example, `sp_transfer_vehicle` records a sale in one transaction: it checks that the vehicle is off campus and not banned, revokes its permits and code, retires the old row and inserts the row of the new owner.
 
 ### 3.2 How an entry is decided
 
@@ -133,8 +143,8 @@ Every gate operation and every change that spans several tables goes through a p
 1. If the `request_id` was already processed, return the stored answer.
 2. Start a transaction, read the time once, and lock the vehicle row. Then look for the `request_id` again.
 3. Lock the open session, if any, and then the presented code or pass.
-4. Check lane and gate, ban, known vehicle, no open session, credential, active owner, valid permit, and access policy. The first failure becomes the reject reason.
-5. If accepted, insert the session, mark the code as used and revoke any other ENTRY code.
+4. Check lane and gate, ban, known vehicle, no open session, credential, active owner, valid permit, electric-only rule for campus taxis, and access policy. The first failure becomes the reject reason.
+5. If accepted, insert the session, mark the code as used and revoke any other ENTRY code. A trigger links the vehicle’s long-stay registration, if one matches.
 6. In both cases, write one row to `gate_events`, raise an alert if needed, and commit.
 
 A refused scan is a normal result, not an SQL error: the procedure returns `REJECTED` with a reason. A gate that lost its connection can safely send the same request again. If a `request_id` is reused with different content, a SHA-256 fingerprint detects it and the request is refused.
@@ -156,6 +166,10 @@ We reproduced this with two connections released at the same instant. One gate w
 - **Second line of defence.** Even without the lock, `UNIQUE (vehicle_id, open_flag)` would refuse the second session.
 - **No global lock.** Requests for different vehicles can generally proceed at the same time, because each request locks only its own vehicle, session and credential.
 - **Deadlocks.** Procedures lock in one order: vehicle → session → code, permit or pass. This reduces deadlocks but cannot exclude them, so the application repeats a call that fails with a deadlock or lock timeout, at most three attempts in all.
+
+### 3.4 Recording long stays
+
+A scheduled job checks every minute for vehicles that have stayed too long. A vehicle could still leave between its limit and the next run, so a trigger makes the same check when a session closes. Both call `sp_record_overstay`, so they judge a stay by the same rule. If both try to record the same period, the unique key of I8 keeps one row.
 
 ## 4. Security
 
@@ -347,6 +361,8 @@ The system still has limits:
 - If a vehicle leaves without being recorded, a guard must close the old session.
 - Login has no limit on failed attempts, and the HMAC keys cannot be changed without recomputing every digest.
 - All gates depend on one database. If it is unreachable, guards need a manual procedure.
+- Parking areas and improper parking are known only if a guard records them. The system records fees but does not collect them.
+- The registration deadline skips weekends but not public holidays, because the notice does not define them.
 - Gate names, closing hours and the 30-minute delivery limit are our assumptions.
 
 Future work includes real cameras and card readers, a QR code for each guest pass, a limit on failed logins, and a replica for reports and failover.
@@ -364,14 +380,16 @@ After the first version of the schema and procedures (20 December), we reviewed 
 | 24&nbsp;Dec | An owner could be assigned to a vehicle whose plate was banned | The procedure refuses while the ban is active |
 | 27&nbsp;Dec | The report results had no independent check | Added `check_reports.py`, which recomputes them from the base tables |
 | 29&nbsp;Dec | The check before closing an OUT lane ignored other exits at the same gate and did not test whether a gate was active | It now looks for any other open OUT lane at an active gate |
+| 31&nbsp;Dec | A vehicle that left between two runs of the overstay job was not recorded | A trigger makes the same check at exit |
+| 31&nbsp;Dec | An unused long-stay registration blocked every later one for that vehicle | Filing again replaces its dates; the audit log keeps the old ones |
 
 ### 9.3 Task division
 
 | Member | Role | Responsibilities | Report sections |
 |---|---|---------|--|
-| Nguyen Minh Quyen | Database Architect | Requirements, ERD, normalization, DDL; entry, exit, permit and sale procedures; constraint, procedure and concurrency tests | 1, 2, 3, 9, Appendices |
-| Huynh Le Hoang Ngoc | Security and Testing | Accounts, privileges, views, audit triggers, encryption; scheduled jobs; gate simulator and security tests; guard pages (with Le Hai Ngoc) | 4, 5, 8 |
-| Le Hai Ngoc | Web Developer | Flask application and login; administration and owner pages; dashboards | 6 |
+| Nguyen Minh Quyen | Database Architect | Requirements, ERD, normalization, DDL; procedures for gates, codes, passes, permits and sales; constraint, procedure and concurrency tests | 1, 2, 3, 9, Appendices |
+| Huynh Le Hoang Ngoc | Security and Testing | Accounts, privileges, views, audit triggers, encryption; registration, ban and alert procedures; scheduled jobs; gate simulator, security and parking-policy tests; guard pages (with Le Hai Ngoc) | 4, 5, 8 |
+| Le Hai Ngoc | Web Developer | Flask application and login; administration and owner pages; dashboards; parking-policy extension | 6 |
 | Pham Thao Linh | Analytics and Performance | Synthetic histories; reports; index selection and benchmarks; dashboard charts | 7 |
 
 ## References
@@ -385,7 +403,7 @@ After the first version of the schema and procedures (20 December), we reviewed 
 
 **Source code:** <https://github.com/thaolinh247/VinUni-database-project-CampusFlow>
 
-The project needs MySQL 8.4 LTS (8.0.18 or later) and Python 3, with the server in campus time (`time_zone = '+07:00'`). `setup_demo.py` creates the keys, the database, the accounts, twelve months of synthetic traffic and the demonstration data. The application then runs at <http://127.0.0.1:5000>. The README describes the manual steps and the benchmark.
+The project needs MySQL 8.4 LTS (8.0.18 or later), the `mysql` client on the PATH, and Python 3. The server must run in campus time (`time_zone = '+07:00'`) with the event scheduler on, which is the default. `setup_demo.py` creates the keys, the database, the accounts, twelve months of synthetic traffic and the demonstration data. The application then runs at <http://127.0.0.1:5000>. The README describes the manual steps and the benchmark.
 
 ```
 git clone https://github.com/thaolinh247/VinUni-database-project-CampusFlow.git
@@ -395,13 +413,15 @@ python3 setup_demo.py
 python3 app/web.py
 ```
 
-The test script rebuilds the database, so run it only on a development server: `bash sql/run_all_tests.sh`.
+Log in as `demo.admin`, `demo.guard`, `demo.owner1` or `demo.analyst`. The setup script writes their shared password to `.env` as `CF_DEMO_PASSWORD`.
+
+The test script, `bash sql/run_all_tests.sh`, deletes and rebuilds the database, so run it only on a development server. Afterwards, `python3 setup_demo.py --reset` loads the demonstration data again.
 
 ## Appendix B. Detailed ERD
 
-A dashed box stands for a table whose attributes appear in another diagram. A question mark after a type marks a nullable column. The complete CREATE TABLE statements are in `sql/schema.sql`.
+A dashed box stands for a table whose attributes appear in another diagram. A question mark after a type marks a nullable column. The full DDL is in `sql/schema.sql` (17 core tables) and `sql/parking_policy_manifest.py` (parking policy).
 
-<img src="figures/figB1_people_vehicles.png" width="616" alt="people vehicles">
+<img src="figures/figB1_people_vehicles.png" width="530" alt="people vehicles">
 
 *Figure B1. People, accounts, cards and vehicles.*
 
@@ -417,12 +437,16 @@ A dashed box stands for a table whose attributes appear in another diagram. A qu
 
 *Figure B4. Gate events, alerts and audit log.*
 
+<img src="figures/figB5_parking_policy.png" width="616" alt="parking policy">
+
+*Figure B5. Parking areas, long-stay registrations, area assignments and violations.*
+
 ## Appendix C. Candidate Keys and Normal Forms
 
-The functional dependencies come from the business rules and from the procedures that write each attribute. A dependency is listed only if its determinant is not a candidate key; a relation without any is in BCNF. A UNIQUE column that may be NULL is not a candidate key. Dependencies that hold only when a nullable column is set, such as `permit_id` → `vehicle_id` in sessions, are not part of this analysis; composite foreign keys keep those values consistent.
+The functional dependencies come from the business rules and from the procedures that write each attribute. A dependency is listed only if its determinant is not a candidate key; a relation without any is in BCNF. A UNIQUE column that may be NULL is not a candidate key. Dependencies that hold only when a nullable column is set, such as `permit_id` → `vehicle_id` in sessions, are not part of this analysis; composite foreign keys keep those values consistent. The fee of a violation is a historical fact, the amount in force at the time, so it is not treated as dependent on the vehicle type.
 
 | Relation | Candidate keys | Other dependencies | Normal form |
-|---|----|-------|--|
+|--------|--------|------------|---|
 | `person_types` | {person_type_id}, {name} | None | BCNF |
 | `persons` | {person_id}, {email} | None | BCNF |
 | `app_users` | {user_id}, {username}, {person_id, role} | None | BCNF |
@@ -440,6 +464,10 @@ The functional dependencies come from the business rules and from the procedures
 | `gate_events` | {event_id}, {request_id} | None | BCNF |
 | `alerts` | {alert_id} | None | BCNF |
 | `audit_logs` | {audit_id} | None | BCNF |
+| `parking_areas` | {area_id}, {area_code}, {area_name} | None | BCNF |
+| `parking_registrations` | {registration_id} | `expected_entry_at` → `notice_deadline_at` | 2NF |
+| `parking_area_assignments` | {assignment_id} | `session_id` → `vehicle_id` | 2NF |
+| `parking_violations` | {violation_id}, {session_id, violation_type, period_no} | `session_id` → `vehicle_id`; `fee_fund` has one allowed value | 1NF |
 
 ## Appendix D. Benchmark at 10,000 Gate Events
 
