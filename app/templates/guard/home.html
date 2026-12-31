@@ -112,17 +112,17 @@
 </section>
 
 <div class="row g-3 mb-4">
-  <div class="col-lg-5"><section class="cf-panel h-100">
+  <div class="col-12"><section class="cf-panel">
     <h2 class="cf-panel-title">Register a planned long stay</h2>
     <form method="post" action="{{ url_for('guard_parking_registration') }}" class="row g-2">
-      <div class="col-12"><label class="form-label" for="pr_plate">Vehicle plate</label><input class="form-control" id="pr_plate" name="plate" maxlength="20" required></div>
-      <div class="col-md-6"><label class="form-label" for="pr_entry">Expected entry</label><input class="form-control" id="pr_entry" type="datetime-local" name="expected_entry_at" value="{{ default_entry }}" required></div>
-      <div class="col-md-6"><label class="form-label" for="pr_exit">Expected exit</label><input class="form-control" id="pr_exit" type="datetime-local" name="expected_exit_at" value="{{ default_long_exit }}" required></div>
+      <div class="col-md-4"><label class="form-label" for="pr_plate">Vehicle plate</label><input class="form-control" id="pr_plate" name="plate" maxlength="20" required></div>
+      <div class="col-md-4"><label class="form-label" for="pr_entry">Expected entry</label><input class="form-control" id="pr_entry" type="datetime-local" name="expected_entry_at" value="{{ default_entry }}" required></div>
+      <div class="col-md-4"><label class="form-label" for="pr_exit">Expected exit</label><input class="form-control" id="pr_exit" type="datetime-local" name="expected_exit_at" value="{{ default_long_exit }}" required></div>
       <div class="col-12 form-text">Submit by the prior working day. Weekends are excluded; the notice does not define a holiday calendar.</div>
       <div class="col-12"><button class="btn btn-outline-primary">Record advance registration</button></div>
     </form>
   </section></div>
-  <div class="col-lg-7"><section class="cf-panel h-100" id="parking-operations">
+  <div class="col-12"><section class="cf-panel" id="parking-operations">
     <h2 class="cf-panel-title">Assign or report a parking issue</h2>
     <div class="cf-table-wrap"><table class="table table-sm"><thead><tr><th>Plate</th><th>Vehicle</th><th>Area</th><th>Car contact phone</th><th>Actions</th></tr></thead><tbody>
     {% for p in parking_operations %}<tr><td>{{ ui.plate(p.plate_masked) }}</td><td>{{ p.vehicle_type }}{% if p.is_electric %}<div class="small text-muted">Electric{% if p.battery_type %} · Battery {{ p.battery_type }}{% endif %}{% if p.required_charger_type %} · Charger {{ p.required_charger_type }}{% endif %}</div>{% endif %}</td><td>{{ p.area_name or 'Not recorded' }}</td><td>{% if p.vehicle_type == 'CAR' %}{{ p.contact_phone or 'No contact number recorded' }}{% else %}—{% endif %}</td><td class="text-nowrap">
