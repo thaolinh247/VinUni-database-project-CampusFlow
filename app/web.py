@@ -327,14 +327,19 @@ def admin_person_edit(pid):
             if status not in ("ACTIVE", "INACTIVE"):
                 raise FormError("Choose a valid status")
             phone = request.form.get("phone", "").strip()
+            dormitory_resident = request.form.get("dormitory_resident") in ("on", "1", "true")
             with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
                 cur = conn.cursor()
-                cur.execute("SELECT person_id FROM persons WHERE person_id = %s", (pid,))
-                if cur.fetchone() is None:
+                cur.execute("SELECT p.person_id, pt.name FROM persons p "
+                            "JOIN person_types pt ON pt.person_type_id=p.person_type_id WHERE p.person_id=%s", (pid,))
+                found = cur.fetchone()
+                if found is None:
                     raise FormError("Person not found")
+                if dormitory_resident and found[1] != "STUDENT":
+                    raise FormError("Only a student can be marked as a dormitory resident")
                 cur.execute(
-                    "UPDATE persons SET person_type_id=%s, full_name=%s, email=%s, status=%s "
-                    "WHERE person_id=%s", (ptype, name, email, status, pid))
+                    "UPDATE persons SET person_type_id=%s, full_name=%s, email=%s, status=%s, dormitory_resident=%s "
+                    "WHERE person_id=%s", (ptype, name, email, status, dormitory_resident, pid))
                 if phone:                  # empty phone = keep the old one
                     cur.execute("UPDATE persons SET phone_enc=%s WHERE person_id=%s",
                                 (read_field("phone", lambda s: crypto.phone_enc(KEYS, s),
@@ -348,8 +353,9 @@ def admin_person_edit(pid):
 
     with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
         cur = conn.cursor(dictionary=True)
-        cur.execute("SELECT person_id, person_type_id, full_name, email, status "
-                    "FROM persons WHERE person_id = %s", (pid,))
+        cur.execute("SELECT p.person_id, p.person_type_id, p.full_name, p.email, p.status, "
+                    "p.dormitory_resident, pt.name AS person_type FROM persons p "
+                    "JOIN person_types pt ON pt.person_type_id=p.person_type_id WHERE p.person_id=%s", (pid,))
         person = cur.fetchone()
         cur.execute("SELECT person_type_id, name FROM person_types "
                     "WHERE name NOT IN ('VISITOR', 'DELIVERY') ORDER BY person_type_id")
@@ -369,12 +375,23 @@ def admin_vehicles():
         try:
             owner = read_field("owner_person_id", int, "Choose an owner")
             vtype = read_field("vehicle_type_id", int, "Choose a vehicle type")
+            is_electric, service, battery, charger = read_vehicle_policy()
             plate = read_plate()
             plate_hmac, plate_enc, masked = crypto.plate_columns(KEYS, plate)
             with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
+                cur = conn.cursor()
+                cur.execute("SELECT name FROM vehicle_types WHERE vehicle_type_id=%s", (vtype,))
+                kind = cur.fetchone()
+                cur.close()
+                if kind is None:
+                    raise FormError("Choose a valid vehicle type")
+                validate_vehicle_service(kind[0], service)
+                conn.rollback()
                 out, _ = db.call_proc(conn, "sp_register_vehicle",
                                       (session["user_id"], owner, vtype,
                                        plate_hmac, plate_enc, masked, None))
+                db.call_proc(conn, "sp_set_vehicle_policy",
+                             (session["user_id"], out[6], is_electric, service, battery, charger))
             flash(f"Vehicle {masked} registered (id {out[6]})")
         except (FormError, MySQLError) as e:
             flash(f"Could not register vehicle: {error_text(e)}")
@@ -406,7 +423,8 @@ def admin_vehicles():
             where += " AND v.status = %s"
             args.append(status_q)
         vehicles, pager = fetch_page(
-            cur, "v.vehicle_id, v.plate_masked, v.status, vt.name AS vehicle_type, p.full_name AS owner_name",
+            cur, "v.vehicle_id, v.plate_masked, v.status, v.is_electric, v.campus_service, v.battery_type, v.required_charger_type, "
+                "vt.name AS vehicle_type, p.full_name AS owner_name",
             "FROM vehicles v "
             "JOIN vehicle_types vt ON vt.vehicle_type_id = v.vehicle_type_id "
             f"LEFT JOIN persons p ON p.person_id = v.owner_person_id WHERE 1=1{where}",
@@ -415,6 +433,40 @@ def admin_vehicles():
     return render_template("admin/vehicles.html", vehicles=vehicles, people=people,
                            vtypes=vtypes, vehicle_q=vehicle_q, plate_masked=plate_masked, pager=pager,
                            type_q=type_q, status_q=status_q, sort_q=sort_q, dir_q=dir_q)
+
+
+@app.route("/admin/vehicles/<int:vid>/parking-policy", methods=["GET", "POST"])
+@login_required("ADMIN")
+def admin_vehicle_parking_policy(vid):
+    if request.method == "POST":
+        try:
+            is_electric, service, battery, charger = read_vehicle_policy()
+            with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
+                cur = conn.cursor()
+                cur.execute("SELECT v.vehicle_id, vt.name FROM vehicles v JOIN vehicle_types vt "
+                            "ON vt.vehicle_type_id=v.vehicle_type_id WHERE v.vehicle_id=%s AND v.status='ACTIVE'", (vid,))
+                vehicle_row = cur.fetchone()
+                if vehicle_row is None:
+                    abort(404)
+                validate_vehicle_service(vehicle_row[1], service)
+                cur.execute("UPDATE vehicles SET is_electric=%s, campus_service=%s, battery_type=%s, required_charger_type=%s "
+                            "WHERE vehicle_id=%s AND status='ACTIVE'", (is_electric, service, battery, charger, vid))
+                conn.commit()
+                cur.close()
+            flash("Vehicle parking details saved")
+        except (FormError, MySQLError) as e:
+            flash(f"Could not save vehicle details: {error_text(e)}")
+        return redirect(url_for("admin_vehicle_parking_policy", vid=vid))
+    with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
+        cur = conn.cursor(dictionary=True)
+        cur.execute("SELECT v.vehicle_id, v.plate_masked, v.is_electric, v.campus_service, v.battery_type, v.required_charger_type, "
+                    "vt.name AS vehicle_type FROM vehicles v JOIN vehicle_types vt "
+                    "ON vt.vehicle_type_id=v.vehicle_type_id WHERE v.vehicle_id=%s AND v.status='ACTIVE'", (vid,))
+        vehicle = cur.fetchone()
+        cur.close()
+    if vehicle is None:
+        abort(404)
+    return render_template("admin/vehicle_parking_policy.html", v=vehicle)
 
 
 @app.route("/admin/vehicles/<int:vid>/owner", methods=["GET", "POST"])
@@ -714,6 +766,61 @@ def admin_lane_deactivate(gate_id, lane_id):
 
 
 
+@app.route("/admin/parking")
+@login_required("ADMIN")
+def admin_parking():
+    with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
+        cur = conn.cursor(dictionary=True)
+        cur.execute("SELECT area_id, area_code, area_name, area_type, status "
+                    "FROM parking_areas ORDER BY area_type, area_name")
+        areas = cur.fetchall()
+        cur.execute("SELECT r.registration_id, v.plate_masked, r.expected_entry_at, r.expected_exit_at, "
+                    "r.notice_deadline_at, r.registered_at, r.session_id, u.username AS registered_by "
+                    "FROM parking_registrations r JOIN vehicles v ON v.vehicle_id=r.vehicle_id "
+                    "JOIN app_users u ON u.user_id=r.registered_by ORDER BY r.registration_id DESC LIMIT 100")
+        registrations = cur.fetchall()
+        cur.execute("SELECT pv.violation_id, pv.session_id, v.plate_masked, vt.name AS vehicle_type, "
+                    "pv.violation_type, pv.period_no, pv.occurred_at, pv.recorded_by, pv.fee_vnd, pv.fee_fund, "
+                    "pv.details, pv.notified_at, pv.relocated_at, pv.relocation_cost_vnd "
+                    "FROM parking_violations pv JOIN vehicles v ON v.vehicle_id=pv.vehicle_id "
+                    "JOIN vehicle_types vt ON vt.vehicle_type_id=v.vehicle_type_id "
+                    "ORDER BY pv.violation_id DESC LIMIT 200")
+        violations = cur.fetchall()
+        cur.close()
+    return render_template("admin/parking.html", areas=areas, registrations=registrations,
+                           violations=violations)
+
+
+@app.route("/admin/parking/violations/<int:violation_id>/relocation", methods=["POST"])
+@login_required("ADMIN")
+def admin_parking_relocation(violation_id):
+    try:
+        relocated_at = read_field("relocated_at", datetime.fromisoformat, "Choose the relocation time")
+        cost = read_field("relocation_cost_vnd", int, "Enter the relocation cost in VND")
+        if cost < 0:
+            raise FormError("Relocation cost cannot be negative")
+        with db.request_connection(POOLS["cf_admin"], session["user_id"]) as conn:
+            cur = conn.cursor()
+            cur.execute("UPDATE parking_violations SET relocated_at=%s, relocation_cost_vnd=%s "
+                        "WHERE violation_id=%s AND notified_at IS NOT NULL AND notified_at <= %s",
+                        (relocated_at, cost, violation_id, relocated_at))
+            changed = cur.rowcount
+            conn.commit()
+            cur.close()
+        if not changed:
+            raise FormError("Violation not found or relocation must follow its notification")
+        flash("Relocation recorded; resulting cost is assigned to the vehicle owner")
+    except (FormError, MySQLError) as e:
+        flash(f"Could not record relocation: {error_text(e)}")
+    return redirect(url_for("admin_parking"))
+
+
+@app.route("/parking-policy")
+@login_required("ADMIN", "GUARD", "OWNER", "ANALYST")
+def parking_policy():
+    return render_template("parking_policy.html")
+
+
 # ---------------------------------------------------------------- Admin: access policies
 
 def policy_reference_options(conn):
@@ -1011,6 +1118,7 @@ REASONS = {      # reject_reason from the gate procedures -> text the guard read
     "PERMIT_INVALID": "Permit expired, blocked or missing",
     "PASS_INVALID": "Guest pass expired, used or revoked",
     "POLICY_DENY": "Access rule denies entry at this time",
+    "SERVICE_NOT_ELECTRIC": "Taxi, motorbike taxi and ride-hailing vehicles must be electric under the campus policy",
     "UNKNOWN_CODE": "Code does not exist",
     "CODE_MISMATCH": "This code belongs to another vehicle",
     "CODE_WRONG_TYPE": "Wrong code type (entry code used to exit, or the reverse)",
@@ -1053,6 +1161,27 @@ def read_plate():
     return read_field("plate", crypto.normalize_plate, "Invalid plate format, e.g. 29X1-000.01")
 
 
+def read_vehicle_policy():
+    is_electric = request.form.get("is_electric") in ("on", "1", "true")
+    service = request.form.get("campus_service", "NONE").strip().upper()
+    if service not in ("NONE", "TAXI", "MOTORBIKE_TAXI", "RIDE_HAILING"):
+        raise FormError("Choose a valid campus service type")
+    battery = request.form.get("battery_type", "").strip()[:80] or None
+    charger = request.form.get("required_charger_type", "").strip()[:80] or None
+    if is_electric and (not battery or not charger):
+        raise FormError("Enter the manufacturer's battery type and compatible charger type")
+    if not is_electric and (battery or charger):
+        raise FormError("Battery and charger types are only recorded for electric vehicles")
+    return is_electric, service, battery, charger
+
+
+def validate_vehicle_service(vehicle_type, service):
+    if service == "TAXI" and vehicle_type != "CAR":
+        raise FormError("Taxi service must use a car")
+    if service == "MOTORBIKE_TAXI" and vehicle_type != "MOTORCYCLE":
+        raise FormError("Motorbike taxi service must use a motorbike")
+
+
 def guard_page(result=None, form=None):
     with db.request_connection(POOLS["cf_guard"], session["user_id"]) as conn:
         cur = conn.cursor(dictionary=True)
@@ -1068,12 +1197,33 @@ def guard_page(result=None, form=None):
         }.items():
             cur.execute(sql)
             data[name] = cur.fetchall()
+        cur.execute("SELECT * FROM v_guard_parking_operations ORDER BY entry_time DESC LIMIT 50")
+        data["parking_operations"] = cur.fetchall()
+        cur.execute("SELECT * FROM v_guard_parking_areas ORDER BY area_type, area_name")
+        data["parking_areas"] = cur.fetchall()
+        cur.execute("SELECT session_id, phone_enc, phone_column FROM v_guard_contact_phones")
+        phones = cur.fetchall()
+        cur.execute("SELECT * FROM v_guard_parking_violations ORDER BY violation_id DESC LIMIT 100")
+        data["unnotified_violations"] = cur.fetchall()
         cur.close()
+    contacts = {}
+    for row in phones:
+        if row["phone_enc"]:
+            try:
+                contacts[row["session_id"]] = crypto.decrypt(KEYS, row["phone_enc"], row["phone_column"]).reveal()
+            except crypto.DecryptError:
+                contacts[row["session_id"]] = "Contact number unavailable"
+    for row in data["sessions"]:
+        row["contact_phone"] = contacts.get(row["session_id"])
+    for row in data["parking_operations"]:
+        row["contact_phone"] = contacts.get(row["session_id"])
     # Each page load gets a new request_id. Double-click or F5 resends the same id, so the
     # database returns the old result instead of writing another event (FR6).
     return render_template("guard/home.html", result=result, form=form or {}, reasons=REASONS,
                            request_id=uuid4().hex,
                            default_until=(datetime.now() + timedelta(hours=8)).strftime("%Y-%m-%dT%H:%M"),
+                           default_entry=(datetime.now() + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M"),
+                           default_long_exit=(datetime.now() + timedelta(days=3)).strftime("%Y-%m-%dT%H:%M"),
                            **data)
 
 
@@ -1145,12 +1295,79 @@ def guard_guest():
         until = read_field("valid_until", datetime.fromisoformat, "Choose an expiry time")
         vtype = read_field("vehicle_type_id", int, "Choose a vehicle type")
         gtype = read_field("person_type_id", int, "Choose a visitor type")
+        is_electric, service, battery, charger = read_vehicle_policy()
         with db.request_connection(POOLS["cf_guard"], session["user_id"]) as conn:
-            db.call_proc(conn, "sp_issue_guest_pass",
-                         (session["user_id"], ph, pe, pm, vtype, gtype, name, phone, until, None, None))
+            cur = conn.cursor()
+            cur.execute("SELECT name FROM v_guard_vehicle_types WHERE vehicle_type_id=%s", (vtype,))
+            kind = cur.fetchone()
+            cur.close()
+            if kind is None:
+                raise FormError("Choose a valid vehicle type")
+            validate_vehicle_service(kind[0], service)
+            conn.rollback()
+            out, _ = db.call_proc(conn, "sp_issue_guest_pass",
+                                  (session["user_id"], ph, pe, pm, vtype, gtype, name, phone, until, None, None))
+            db.call_proc(conn, "sp_set_vehicle_policy",
+                         (session["user_id"], out[10], is_electric, service, battery, charger))
         flash(f"Guest pass issued for {name}, vehicle {pm}, valid until {until:%H:%M %d/%m}")
     except (FormError, MySQLError, ValueError) as e:
         flash(f"Could not issue guest pass: {error_text(e)}")
+    return redirect(url_for("guard_home"))
+
+
+@app.route("/guard/parking-registration", methods=["POST"])
+@login_required("GUARD")
+def guard_parking_registration():
+    try:
+        plate_hmac = crypto.plate_hmac(KEYS, read_plate())
+        planned_entry = read_field("expected_entry_at", datetime.fromisoformat, "Choose the expected entry time")
+        expected_exit = read_field("expected_exit_at", datetime.fromisoformat, "Choose the expected exit time")
+        with db.request_connection(POOLS["cf_guard"], session["user_id"]) as conn:
+            out, _ = db.call_proc(conn, "sp_register_long_stay",
+                                  (session["user_id"], plate_hmac, planned_entry, expected_exit, None))
+        flash(f"Advance parking registration #{out[4]} recorded")
+    except (FormError, MySQLError, ValueError) as e:
+        flash(f"Could not register the long stay: {error_text(e)}")
+    return redirect(url_for("guard_home"))
+
+
+@app.route("/guard/parking-area", methods=["POST"])
+@login_required("GUARD")
+def guard_parking_area():
+    try:
+        session_id = read_field("session_id", int, "Choose an open parking session")
+        area_id = read_field("area_id", int, "Choose a designated parking area")
+        with db.request_connection(POOLS["cf_guard"], session["user_id"]) as conn:
+            db.call_proc(conn, "sp_set_parking_area", (session["user_id"], session_id, area_id))
+        flash("Parking area recorded")
+    except (FormError, MySQLError) as e:
+        flash(f"Could not record the parking area: {error_text(e)}")
+    return redirect(url_for("guard_home"))
+
+
+@app.route("/guard/parking-violation", methods=["POST"])
+@login_required("GUARD")
+def guard_parking_violation():
+    try:
+        session_id = read_field("session_id", int, "Choose an open parking session")
+        details = read_text("details", 255, "Describe the improper parking")
+        with db.request_connection(POOLS["cf_guard"], session["user_id"]) as conn:
+            out, _ = db.call_proc(conn, "sp_record_improper_parking",
+                                  (session["user_id"], session_id, details, None))
+        flash(f"Parking violation #{out[3]} recorded. Contact the owner, then record the notice before any relocation.")
+    except (FormError, MySQLError) as e:
+        flash(f"Could not record the parking violation: {error_text(e)}")
+    return redirect(url_for("guard_home"))
+
+@app.route("/guard/parking-violations/<int:violation_id>/notify", methods=["POST"])
+@login_required("GUARD")
+def guard_notify_parking_violation(violation_id):
+    try:
+        with db.request_connection(POOLS["cf_guard"], session["user_id"]) as conn:
+            db.call_proc(conn, "sp_notify_parking_violation", (session["user_id"], violation_id))
+        flash("Owner notification recorded. A relocation can be recorded only after this notice.")
+    except MySQLError as e:
+        flash(f"Could not record owner notification: {error_text(e)}")
     return redirect(url_for("guard_home"))
 
 

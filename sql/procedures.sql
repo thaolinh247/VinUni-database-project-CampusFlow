@@ -172,6 +172,8 @@ BEGIN
   DECLARE v_lane_dir, v_lane_status, v_gate_status VARCHAR(10);
   DECLARE v_vehicle_id, v_owner_id INT UNSIGNED DEFAULT NULL;
   DECLARE v_vtype TINYINT UNSIGNED;
+  DECLARE v_is_electric BOOLEAN DEFAULT FALSE;
+  DECLARE v_campus_service VARCHAR(20) DEFAULT 'NONE';
   DECLARE v_open_session BIGINT UNSIGNED DEFAULT NULL;
   DECLARE v_card_id, v_card_person INT UNSIGNED DEFAULT NULL;
   DECLARE v_card_status, v_card_person_status VARCHAR(10);
@@ -263,6 +265,10 @@ BEGIN
 
     -- 1. vehicle row first (lock order), then everything else
     CALL sp_lock_vehicle_by_plate(p_plate_hmac, v_vehicle_id, v_owner_id, v_vtype);
+    IF v_vehicle_id IS NOT NULL THEN
+      SELECT is_electric, campus_service INTO v_is_electric, v_campus_service
+        FROM vehicles WHERE vehicle_id = v_vehicle_id;
+    END IF;
 
     -- a retry that waited on our lock may have been answered meanwhile
     SELECT result, reject_reason, session_id, request_fingerprint
@@ -371,6 +377,10 @@ BEGIN
         IF v_permit_id IS NULL THEN SET v_reason = 'PERMIT_INVALID'; LEAVE checks; END IF;
       ELSE
         SET v_ptype = v_pass_type;
+      END IF;
+
+      IF v_now >= '2027-01-04 00:00:00' AND v_campus_service <> 'NONE' AND NOT v_is_electric THEN
+        SET v_reason = 'SERVICE_NOT_ELECTRIC'; LEAVE checks;
       END IF;
 
       -- access policy (same query as policy_select.sql). FOR SHARE: an uncommitted edit of a
@@ -1083,6 +1093,10 @@ BEGIN
   DECLARE v_owner INT UNSIGNED DEFAULT NULL;
   DECLARE v_status VARCHAR(10);
   DECLARE v_vtype TINYINT UNSIGNED;
+  DECLARE v_is_electric BOOLEAN DEFAULT FALSE;
+  DECLARE v_campus_service VARCHAR(20) DEFAULT 'NONE';
+  DECLARE v_battery_type VARCHAR(80) DEFAULT NULL;
+  DECLARE v_charger_type VARCHAR(80) DEFAULT NULL;
   DECLARE v_plate_hmac BINARY(32);
   DECLARE v_plate_enc VARBINARY(255);
   DECLARE v_plate_masked VARCHAR(20);
@@ -1106,8 +1120,10 @@ BEGIN
   START TRANSACTION;
   SET v_now = NOW(3);
 
-  SELECT owner_person_id, status, vehicle_type_id, plate_hmac, plate_enc, plate_masked
-    INTO v_owner, v_status, v_vtype, v_plate_hmac, v_plate_enc, v_plate_masked
+  SELECT owner_person_id, status, vehicle_type_id, plate_hmac, plate_enc, plate_masked,
+         is_electric, campus_service, battery_type, required_charger_type
+    INTO v_owner, v_status, v_vtype, v_plate_hmac, v_plate_enc, v_plate_masked,
+         v_is_electric, v_campus_service, v_battery_type, v_charger_type
   FROM vehicles WHERE vehicle_id = p_vehicle_id FOR UPDATE;
   IF v_status IS NULL OR v_status <> 'ACTIVE' THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'transfer: vehicle not found or RETIRED';
@@ -1135,15 +1151,20 @@ BEGIN
   UPDATE permits SET status = 'REVOKED' WHERE vehicle_id = p_vehicle_id AND status <> 'REVOKED';
   UPDATE access_codes SET revoked_at = v_now WHERE vehicle_id = p_vehicle_id AND valid_flag = 1;
   UPDATE vehicles SET status = 'RETIRED' WHERE vehicle_id = p_vehicle_id;
-  INSERT INTO vehicles (vehicle_type_id, owner_person_id, plate_hmac, plate_enc, plate_masked)
-  VALUES (v_vtype, p_new_owner_id, v_plate_hmac, v_plate_enc, v_plate_masked);
+  INSERT INTO vehicles (vehicle_type_id, owner_person_id, plate_hmac, plate_enc, plate_masked,
+                        is_electric, campus_service, battery_type, required_charger_type)
+  VALUES (v_vtype, p_new_owner_id, v_plate_hmac, v_plate_enc, v_plate_masked,
+          v_is_electric, v_campus_service, v_battery_type, v_charger_type);
   SET p_new_vehicle_id = LAST_INSERT_ID();
 
   INSERT INTO audit_logs (changed_by, table_name, record_id, action, old_value, new_value)
   VALUES (p_admin_user_id, 'vehicles', p_vehicle_id, 'UPDATE',
           JSON_OBJECT('status', 'ACTIVE'), JSON_OBJECT('status', 'RETIRED', 'sold_to_vehicle_id', p_new_vehicle_id)),
          (p_admin_user_id, 'vehicles', p_new_vehicle_id, 'INSERT',
-          NULL, JSON_OBJECT('owner_person_id', p_new_owner_id, 'from_vehicle_id', p_vehicle_id));
+          NULL, JSON_OBJECT('owner_person_id', p_new_owner_id, 'from_vehicle_id', p_vehicle_id,
+            'is_electric', v_is_electric, 'campus_service', v_campus_service,
+            'battery_type_set', IF(v_battery_type IS NULL, CAST('false' AS JSON), CAST('true' AS JSON)),
+            'charger_type_set', IF(v_charger_type IS NULL, CAST('false' AS JSON), CAST('true' AS JSON))));
   COMMIT;
 END//
 

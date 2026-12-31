@@ -44,6 +44,15 @@ GRANT SELECT ON campusflow.v_guard_active_guest_passes TO r_guard;
 GRANT SELECT ON campusflow.v_guard_lanes               TO r_guard;
 GRANT SELECT ON campusflow.v_guard_vehicle_types       TO r_guard;
 GRANT SELECT ON campusflow.v_guard_guest_types         TO r_guard;
+GRANT SELECT ON campusflow.v_guard_parking_areas        TO r_guard;
+GRANT SELECT ON campusflow.v_guard_parking_operations   TO r_guard;
+GRANT SELECT ON campusflow.v_guard_contact_phones       TO r_guard;
+GRANT SELECT ON campusflow.v_guard_parking_violations   TO r_guard;
+GRANT EXECUTE ON PROCEDURE campusflow.sp_register_long_stay TO r_guard;
+GRANT EXECUTE ON PROCEDURE campusflow.sp_set_parking_area TO r_guard;
+GRANT EXECUTE ON PROCEDURE campusflow.sp_record_improper_parking TO r_guard;
+GRANT EXECUTE ON PROCEDURE campusflow.sp_set_vehicle_policy TO r_guard;
+GRANT EXECUTE ON PROCEDURE campusflow.sp_notify_parking_violation TO r_guard;
 
 -- ---------------------------------------------------------------------
 -- Owner
@@ -83,6 +92,11 @@ GRANT SELECT ON campusflow.parking_sessions TO r_admin;
 GRANT SELECT ON campusflow.gate_events      TO r_admin;
 GRANT SELECT ON campusflow.alerts           TO r_admin;
 GRANT SELECT ON campusflow.audit_logs       TO r_admin;
+GRANT SELECT ON campusflow.parking_areas TO r_admin;
+GRANT SELECT ON campusflow.parking_registrations TO r_admin;
+GRANT SELECT ON campusflow.parking_area_assignments TO r_admin;
+GRANT SELECT ON campusflow.parking_violations TO r_admin;
+GRANT UPDATE (relocated_at, relocation_cost_vnd) ON campusflow.parking_violations TO r_admin;
 -- the dashboards' views
 GRANT SELECT ON campusflow.v_guard_open_sessions TO r_admin;
 GRANT SELECT ON campusflow.v_guard_open_alerts   TO r_admin;
@@ -93,7 +107,7 @@ GRANT SELECT ON campusflow.v_an_alerts           TO r_admin;
 -- write: reference data. UPDATE only on the columns that may change; everything else
 -- (a card's holder, a lane's gate, person type names, account role ...) is locked.
 GRANT INSERT ON campusflow.persons TO r_admin;
-GRANT UPDATE (person_type_id, full_name, email, phone_enc, status) ON campusflow.persons TO r_admin;
+GRANT UPDATE (person_type_id, full_name, email, phone_enc, status, dormitory_resident) ON campusflow.persons TO r_admin;
 GRANT INSERT ON campusflow.app_users TO r_admin;
 GRANT UPDATE (is_active, password_hash) ON campusflow.app_users TO r_admin;
 GRANT INSERT ON campusflow.cards TO r_admin;
@@ -107,6 +121,8 @@ GRANT UPDATE (person_type_id, vehicle_type_id, gate_id, time_from, time_to, acti
               max_dwell_minutes, status) ON campusflow.access_policies TO r_admin;
 GRANT INSERT ON campusflow.vehicle_types TO r_admin;
 GRANT UPDATE (name) ON campusflow.vehicle_types TO r_admin;
+GRANT UPDATE (is_electric, campus_service, battery_type, required_charger_type) ON campusflow.vehicles TO r_admin;
+GRANT EXECUTE ON PROCEDURE campusflow.sp_set_vehicle_policy TO r_admin;
 GRANT INSERT ON campusflow.person_types TO r_admin;
 -- a ban is added directly; it is lifted only through sp_lift_blacklist (no UPDATE / DELETE)
 GRANT INSERT ON campusflow.blacklist TO r_admin;

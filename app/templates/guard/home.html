@@ -2,7 +2,7 @@
 {% import "_ui.html" as ui %}
 {% block content %}
 <div class="cf-page-header">
-  <h1 class="cf-page-title">Gate</h1>
+  <h1 class="cf-page-title">Gate and parking operations</h1>
   <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('guard_home') }}">Refresh</a>
 </div>
 
@@ -84,6 +84,10 @@
             {% for t in gtypes %}<option value="{{ t.person_type_id }}">{{ t.name }}</option>{% endfor %}
           </select>
         </div>
+        <div class="col-sm-6"><label class="form-label" for="g_service">Campus service</label><select class="form-select" id="g_service" name="campus_service"><option value="NONE">Not a taxi service</option><option value="TAXI">Taxi</option><option value="MOTORBIKE_TAXI">Motorbike taxi</option><option value="RIDE_HAILING">Ride-hailing</option></select></div>
+        <div class="col-sm-6"><label class="form-check mt-4"><input class="form-check-input" type="checkbox" name="is_electric"><span class="form-check-label">Electric vehicle</span></label></div>
+        <div class="col-sm-6"><label class="form-label" for="g_battery">Battery type</label><input class="form-control" id="g_battery" name="battery_type" maxlength="80"></div>
+        <div class="col-sm-6"><label class="form-label" for="g_charger">Compatible charger</label><input class="form-control" id="g_charger" name="required_charger_type" maxlength="80"></div>
         <div class="col-sm-6">
           <label class="form-label" for="g_phone">Phone (optional)</label>
           <input class="form-control" id="g_phone" name="phone" autocomplete="off">
@@ -97,6 +101,43 @@
     </div>
   </div>
 </div>
+
+<section class="cf-panel mb-4" aria-labelledby="guard-policy-title">
+  <div class="d-flex flex-wrap justify-content-between align-items-start gap-2">
+    <div><h2 class="cf-panel-title mb-1" id="guard-policy-title">Parking policy · effective 4 January 2027</h2>
+      <p class="mb-0">Maximum 24 consecutive hours. A longer stay needs advance registration at least one working day before the 24-hour limit. Resident students are exempt only in the dormitory parking lot.</p></div>
+    <a class="btn btn-sm btn-outline-primary" href="{{ url_for('parking_policy') }}">Full policy and map</a>
+  </div>
+  <p class="small text-muted mt-2 mb-0">Cars VND 120,000; motorbikes VND 50,000 per violation. Every improper-parking instance counts once; each additional unregistered 24-hour period counts once. Fees go to the Student Support Fund.</p>
+</section>
+
+<div class="row g-3 mb-4">
+  <div class="col-lg-5"><section class="cf-panel h-100">
+    <h2 class="cf-panel-title">Register a planned long stay</h2>
+    <form method="post" action="{{ url_for('guard_parking_registration') }}" class="row g-2">
+      <div class="col-12"><label class="form-label" for="pr_plate">Vehicle plate</label><input class="form-control" id="pr_plate" name="plate" maxlength="20" required></div>
+      <div class="col-md-6"><label class="form-label" for="pr_entry">Expected entry</label><input class="form-control" id="pr_entry" type="datetime-local" name="expected_entry_at" value="{{ default_entry }}" required></div>
+      <div class="col-md-6"><label class="form-label" for="pr_exit">Expected exit</label><input class="form-control" id="pr_exit" type="datetime-local" name="expected_exit_at" value="{{ default_long_exit }}" required></div>
+      <div class="col-12 form-text">Submit by the prior working day. Weekends are excluded; the notice does not define a holiday calendar.</div>
+      <div class="col-12"><button class="btn btn-outline-primary">Record advance registration</button></div>
+    </form>
+  </section></div>
+  <div class="col-lg-7"><section class="cf-panel h-100">
+    <h2 class="cf-panel-title">Assign or report a parking issue</h2>
+    <div class="cf-table-wrap"><table class="table table-sm"><thead><tr><th>Plate</th><th>Vehicle</th><th>Area</th><th>Car contact phone</th><th>Actions</th></tr></thead><tbody>
+    {% for p in parking_operations %}<tr><td>{{ ui.plate(p.plate_masked) }}</td><td>{{ p.vehicle_type }}{% if p.is_electric %}<div class="small text-muted">Electric{% if p.battery_type %} · Battery {{ p.battery_type }}{% endif %}{% if p.required_charger_type %} · Charger {{ p.required_charger_type }}{% endif %}</div>{% endif %}</td><td>{{ p.area_name or 'Not recorded' }}</td><td>{% if p.vehicle_type == 'CAR' %}{{ p.contact_phone or 'No contact number recorded' }}{% else %}—{% endif %}</td><td class="text-nowrap">
+      <form method="post" action="{{ url_for('guard_parking_area') }}" class="d-flex gap-1 mb-1"><input type="hidden" name="session_id" value="{{ p.session_id }}"><select class="form-select form-select-sm" name="area_id" aria-label="Designated parking area">{% for a in parking_areas %}<option value="{{ a.area_id }}">{{ a.area_name }}</option>{% endfor %}</select><button class="btn btn-sm btn-outline-primary">Set area</button></form>
+      <form method="post" action="{{ url_for('guard_parking_violation') }}" class="d-flex gap-1"><input type="hidden" name="session_id" value="{{ p.session_id }}"><input class="form-control form-control-sm" name="details" maxlength="255" placeholder="Improper parking details" required><button class="btn btn-sm btn-outline-danger">Report</button></form>
+    </td></tr>{% else %}<tr><td colspan="5" class="text-muted">No open parking sessions</td></tr>{% endfor %}
+    </tbody></table></div>
+  </section></div>
+</div>
+
+<h2 class="cf-section-title">Violations awaiting owner notice</h2>
+<div class="cf-table-wrap mb-4"><table class="table"><thead><tr><th>Plate</th><th>Type</th><th>Period</th><th>Fee</th><th>Details</th><th></th></tr></thead><tbody>
+{% for v in unnotified_violations %}<tr><td>{{ ui.plate(v.plate_masked) }}</td><td>{{ v.violation_type|replace('_',' ')|title }}</td><td>{{ v.period_no }}</td><td>VND {{ '{:,}'.format(v.fee_vnd) }}</td><td>{{ v.details or '' }}</td><td><form method="post" action="{{ url_for('guard_notify_parking_violation', violation_id=v.violation_id) }}"><button class="btn btn-sm btn-outline-primary">Record owner notice</button></form></td></tr>
+{% else %}<tr><td colspan="6" class="text-muted">No unnotified violations</td></tr>{% endfor %}
+</tbody></table><p class="small text-muted p-2 mb-0">Contact the owner using the number above, then record the notice. Relocation can be recorded after notice; its resulting cost is borne by the owner.</p></div>
 
 <h2 class="cf-section-title">Open alerts ({{ alerts|length }})</h2>
 <div class="cf-table-wrap is-long">
@@ -116,14 +157,14 @@
 <h2 class="cf-section-title">Vehicles on campus ({{ sessions|length }})</h2>
 <div class="cf-table-wrap is-long">
 <table class="table">
-  <thead><tr><th>Plate</th><th>Vehicle type</th><th>Visitor type</th><th>Entered by</th><th>Entry gate</th><th>Time on campus</th></tr></thead>
+  <thead><tr><th>Plate</th><th>Vehicle type</th><th>Visitor type</th><th>Entered by</th><th>Entry gate</th><th>Time on campus</th><th>Contact phone</th></tr></thead>
   <tbody>
   {% for s in sessions %}
     <tr><td>{{ ui.plate(s.plate_masked) }}</td><td>{{ s.vehicle_type }}</td><td>{{ s.person_type }}</td><td>{{ s.credential }}</td>
         <td>{{ s.entry_gate }}</td>
         <td>{{ s.minutes_on_campus }} min{% if s.max_dwell_minutes %} / {{ s.max_dwell_minutes }}{% endif %}
-            {% if s.overstaying %}<span class="badge text-bg-dark">Overstay</span>{% endif %}</td></tr>
-  {% else %}<tr><td colspan="6" class="text-muted">None</td></tr>
+            {% if s.overstaying %}<span class="badge text-bg-dark">Overstay</span>{% endif %}</td><td>{% if s.vehicle_type == 'CAR' %}{{ s.contact_phone or 'Not recorded' }}{% else %}—{% endif %}</td></tr>
+  {% else %}<tr><td colspan="7" class="text-muted">None</td></tr>
   {% endfor %}
   </tbody>
 </table>
