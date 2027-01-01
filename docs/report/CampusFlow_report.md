@@ -82,10 +82,10 @@ We analysed all 21 relations against the functional dependencies that follow fro
 
 | Relation | Dependency that breaks 3NF | Why it is kept |
 |---------|----------|---------------|
-| `vehicles` | `plate_hmac` -> `plate_enc`, `plate_masked`, `vehicle_type_id` | A plate repeats only after a sale. A separate table would add a join and a lock to every gate request |
+| `vehicles` | `plate_hmac` -> `plate_enc`, `plate_masked`, `vehicle_type_id` | A plate repeats only after a sale. In the current design a gate request finds and locks one vehicle row; a separate plate table would remove this repetition but add a lookup, and possibly a lock, to that path |
 | `parking_area_assignments`, `parking_violations` | `session_id` -> `vehicle_id` | The vehicle of a record is found without joining the sessions. A composite foreign key to `parking_sessions` rejects a wrong copy |
 
-`vehicles` and `parking_area_assignments` are in 2NF. `parking_violations` is in 1NF, because `session_id` is part of its candidate key {`session_id`, `violation_type`, `period_no`}, and its `fee_fund` column is restricted by a CHECK constraint to the single value `'Student Support Fund'`.
+`vehicles` and `parking_area_assignments` are in 2NF: their dependencies are transitive. In `parking_violations`, `session_id` is a proper subset of the candidate key {`session_id`, `violation_type`, `period_no`} and determines the non-prime attribute `vehicle_id`. This partial dependency violates 2NF, so the relation is only in 1NF. We keep the copy on purpose: violations can be listed with their vehicle without joining `parking_sessions`, and the composite foreign key rejects any pair that does not match the session. `fee_fund` holds a single constant value, enforced by a CHECK constraint.
 
 The dependency in `vehicles` holds although each AES-GCM encryption gives a different ciphertext. A second record for a plate is created only by a sale, and `sp_transfer_vehicle` copies the ciphertext, the masked plate and the vehicle type from the old record.
 
@@ -204,7 +204,7 @@ The assignment suggests MySQL encryption functions. We considered `AES_ENCRYPT()
 
 Parking records follow the same idea. The history of assigned areas is append-only, the type, time and fee of a violation cannot be changed, and no violation or registration can be deleted. Fees raised by the scheduled job are logged under a system account.
 
-Every query is parameterized: values are passed to the connector separately and are never joined into the SQL text by our code. Sort columns are looked up in a fixed list. Even if an injection succeeded, it would run with the limited privileges of one role. The application also escapes user text, refuses POST requests from another origin, and checks on every request that the account is still active.
+Every query is parameterized: values are passed to the connector separately and are never joined into the SQL text by our code. Sort columns are looked up in a fixed list. Even if an injection succeeded, it would run with the limited privileges of one role. The application also escapes user text, refuses a POST request whose `Origin` header (or `Referer`, if `Origin` is absent) names another host, and checks on every request that the account is still active.
 
 ## 5. Performance Tuning
 
@@ -342,7 +342,7 @@ A stay planned to exceed 24 hours must be registered by a guard at a security ga
 
 #### 6.3.3 Violations and Enforcement
 
-A guard manually reports improper parking against an open session and records its details. An overstay violation can arise after the standard 24-hour limit or a linked registration's expected exit time, whichever is later. The scheduled job records overstays for vehicles still on campus, and an exit-time trigger records qualifying overstays when a vehicle leaves before the next job run. Each started 24-hour period after the applicable limit is recorded as a violation. The fee is VND 120,000 for a car and VND 50,000 for a motorcycle per violation; fees are assigned to the Student Support Fund.
+A guard manually reports improper parking against an open session and records its details. An overstay violation can arise after the standard 24-hour limit or a linked registration's expected exit time, whichever is later. The scheduled job records overstays for vehicles still on campus, and an exit-time trigger records qualifying overstays when a vehicle leaves before the next job run. Each started 24-hour period after the applicable limit is recorded as a violation. Without a registration, a stay of exactly 24 hours is not charged, a longer one counts as one period, and the second period starts at exactly 48 hours. The fee is VND 120,000 for a car and VND 50,000 for a motorcycle per violation; fees are assigned to the Student Support Fund.
 
 <p style="break-inside: avoid;">The guard can record that the owner was notified. This is a notice record, not an automated message. An administrator can record relocation time and cost after the notice. The interface records these events and costs; it does not process payment or control physical enforcement.</p>
 
@@ -379,7 +379,7 @@ We use ordinary views, because MySQL has no built-in materialized views and a su
 
 ## 8. Testing
 
-One script, `run_all_tests.sh`, rebuilds the database, runs thirteen automated suites and a gate simulation, and stops at the first failure. **All 294 checks pass** on MySQL 8.4.2, 8.0.46 and 9.5.0 (31 December 2026, commit `aeb144c`). Fourteen further checks of the setup scripts need no database.
+One script, `run_all_tests.sh`, rebuilds the database, runs thirteen automated suites and a gate simulation, and stops at the first failure. **All 294 checks passed** on MySQL 8.4.2, 8.0.46 and 9.5.0 (31 December 2026, commit `aeb144c`). Fourteen further checks of the setup scripts need no database.
 
 | Area | Scope | Checks |
 |----|----------------|--:|

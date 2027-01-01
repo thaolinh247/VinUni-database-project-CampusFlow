@@ -72,7 +72,7 @@ The campus already uses license plate recognition (LPR) cameras. This project do
   - One MySQL account per role (`cf_guard`, `cf_owner`, `cf_admin`, `cf_analyst`) with least-privilege grants (MySQL roles in `sql/roles.sql`, column-level `UPDATE` for admins), plus `cf_auth`, which can only run the login lookup. The Flask backend keeps a separate connection pool for each account and runs every request with the account of the logged-in user's role, never with a shared privileged account.
   - Procedures run with `SQL SECURITY DEFINER`; the guard account can only execute the gate procedures and read masked views, owners only reach their own data through procedures, analysts only read analytical views.
   - The backend declares the logged-in user on each request (`SET @app_user_id`); every procedure with a user parameter refuses any other caller, and audit triggers refuse application writes without it.
-  - Prepared statements to prevent SQL injection.
+  - Parameterized queries to prevent SQL injection.
   - Website passwords hashed with bcrypt in the application layer; the database stores only the hash.
   - Access codes stored as a keyed HMAC computed in the application layer.
   - License plates and card UIDs stored as keyed HMAC-SHA256 (for lookup, one key per purpose), plates and phone numbers additionally encrypted with AES-256-GCM (`app/crypto.py`), and plates as a masked value for guards, never as raw text. Keys are kept outside the database and the repository.
@@ -347,7 +347,7 @@ python3 sql/to_dbml.py      # docs/erd/campusflow.dbml
 |---|---|
 | Database | MySQL 8.4 LTS (≥ 8.0.18 required for `CHECK` constraints and `EXPLAIN ANALYZE`), InnoDB, event scheduler |
 | Database tools | MySQL Workbench, MySQL CLI, dbdiagram.io |
-| Backend | Python 3 + Flask, `mysql-connector-python` (prepared statements, one connection pool per role), bcrypt |
+| Backend | Python 3 + Flask, `mysql-connector-python` (parameterized queries, one connection pool per role), bcrypt |
 | Frontend | HTML, CSS, JavaScript, Bootstrap, Chart.js |
 | Gate simulator & tests | Python scripts (multi-threaded concurrent requests) |
 | Version control | Git + GitHub |
