@@ -219,7 +219,7 @@ Gate requests look up single rows, and the keys of the schema already serve them
 | `gate_events (event_time)` | Rejected scans |
 | `parking_sessions (applied_person_type_id, entry_time)` | Reports by person type |
 
-A fifth index, `ix_audit_record_action_time` on `audit_logs (table_name, record_id, action, changed_at, audit_id)`, was added later, when the direction of a lane became editable. The view behind Q7 (`v_an_events`) must now find the direction that was in force at the time of each event, and changes of direction are recorded in `audit_logs`. In a separate benchmark of this revised view (recorded in `docs/benchmark/lane_direction_index_mysql84.txt` on a different machine from Table 2, so times are comparable only within that file), Q7 at 100,000 events read 633,614 rows (246.0 ms) with the first four indexes and 9,658 rows (11.2 ms) with the fifth. At 10,000 events, Q7 fell from 69,952 rows (27.0 ms) to 980 rows (1.2 ms). These figures are not directly comparable with Q7 in Table 2, which was measured with the earlier view.
+A fifth index, `ix_audit_record_action_time` on `audit_logs (table_name, record_id, action, changed_at, audit_id)`, was added later, when the direction of a lane became editable. The view behind Q7 (`v_an_events`) must now find the direction that was in force at the time of each event, and changes of direction are recorded in `audit_logs`. We measured this revised view in a separate benchmark. At 100,000 events, Q7 read 633,614 rows (246.0 ms) with the first four indexes and 9,658 rows (11.2 ms) with the fifth. At 10,000 events, Q7 fell from 69,952 rows (27.0 ms) to 980 rows (1.2 ms). These figures are not comparable with Q7 in Table 2, which was measured with the earlier view on a different machine.
 
 ### 5.2 Results
 
@@ -248,13 +248,13 @@ After:   Index lookup on s using ix_sessions_exit_time (exit_time=NULL)
                                                  (actual rows=49)
 ```
 
-For Q7 with the revised `v_an_events` view at 100,000 events (4 vs 5 indexes), the dependent subquery on `audit_logs` changed from a full table scan repeated 389 times to an index lookup:
+For Q7 with the revised view, the fifth index replaced a full scan of `audit_logs`, repeated 389 times, with an index lookup:
 
 ```
-Before (4 indexes, 247 ms):
+Before (four indexes):
   -> Table scan on a  (cost=160 rows=1602) (actual time=0.00157..0.517 rows=1602 loops=389)
 
-After (5 indexes, 11.1 ms):
+After (five indexes):
   -> Index lookup on a using ix_audit_record_action_time
        (table_name='gate_lanes', record_id=e.lane_id, action='UPDATE'),
        with index condition: (a.changed_at >= e.event_time)
