@@ -430,7 +430,17 @@ Future work includes real cameras and card readers, a QR code for each guest pas
 
 ### 9.2 Reviews and revisions
 
-After the first version of the schema and procedures (20 December), we reviewed the design and the code in several rounds. The commit history records the changes.
+**Peer review.** Another team reviewed our proposal. They liked the unique key on a generated column, and raised five points:
+
+| Comment | Our response |
+|-------|---------|
+| Use `AES_ENCRYPT()` for the plate and telephone columns | Not adopted: the key and the plain value would be sent inside SQL statements. Encryption stays in the application (Section 4.2), and the README now says where it happens |
+| The owner is stored in both `vehicles` and `permits`, and the two could differ | Adopted: `permits.person_id` was removed. The permit holder is always the owner of the vehicle |
+| One `used_at` column cannot show when a code used for both entry and exit stops being valid | Adopted: the single visit code became separate ENTRY and EXIT codes, each used once within one hour. An EXIT code is created during the visit, so a long stay is not a problem |
+| The scope is large; leave access policies and the code lock-out for later | Partly adopted: the lock-out was removed. Access policies were kept, because night closing and the delivery time limit depend on them |
+| Has campus security confirmed the same-gate rule? | No. The README and Section 1.1 now describe it as our own observation |
+
+**Our own reviews.** After the first version of the schema and procedures (20 December), we reviewed the design and the code in several rounds. The commit history records the changes.
 
 | Date | Problem found | Change made |
 |--|-------------|---------|

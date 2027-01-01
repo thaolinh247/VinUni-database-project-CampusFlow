@@ -102,10 +102,15 @@ Diagrams: `docs/erd/campusflow_physical_erd.png` (physical ERD), `docs/erd/campu
 
 ## Normalization and justified redundancy
 
-Analysis details (candidate keys, FDs and normal form of every relation): design document, Section 4.
+Analysis details (candidate keys, FDs and normal form of all 21 relations): final report, Section 2.2 and Appendix C. The report replaces the design document's count (15 of 17 in BCNF): it adds the four parking-policy relations and treats `access_codes.expires_at` as a historical value.
 
 - Generated columns (`open_flag`, `valid_flag`, `active_plate`, `accepted_session_id`, `dedupe_session_id`) are excluded: the DBMS computes them from the same tuple. Nullable UNIQUE columns are not candidate keys.
-- **Unconditional FDs** (determinant never NULL): 15 relations are in BCNF. `vehicles` (plate_hmac → plate_enc, plate_masked, vehicle_type_id: a sale copies them to the new row) and `access_codes` (created_at → expires_at, lifetime fixed at 1 hour) are in 2NF but not 3NF.
+- **Unconditional FDs** (determinant never NULL): 18 of the 21 relations are in BCNF. Three are below 3NF:
+  - `vehicles`, 2NF: plate_hmac → plate_enc, plate_masked, vehicle_type_id (a sale copies them to the new row).
+  - `parking_area_assignments`, 2NF: session_id → vehicle_id.
+  - `parking_violations`, 1NF: session_id → vehicle_id, and session_id is part of the candidate key {session_id, violation_type, period_no}; `fee_fund` has one allowed value.
+  - In both parking tables a composite FK to `parking_sessions` rejects a wrong vehicle_id.
+- **Values fixed when a row is created** are historical facts, not FDs on current rules: `access_codes.expires_at`, `parking_registrations.notice_deadline_at`, `parking_violations.fee_vnd`. A later change of the code lifetime, the working-day rule or the fees must not alter existing rows.
 - **Conditional dependencies on nullable references** are reported separately: for each non-null subset we check whether the determinant is unique there. `guest_pass_id`, `entry_code_id`, `exit_code_id` are UNIQUE in `parking_sessions`, so they cause no repetition; `permit_id → vehicle_id` does repeat (many sessions per permit), as do `session_id / code_id / guest_pass_id → vehicle_id` in `gate_events`.
 - The table below separates **redundant values** from **historical facts** (`applied_person_type_id` of a permit session) and **independent references** (`alerts.session_id` of an alert with no event). Assurance differs: composite FKs and CHECKs are enforced by the DBMS; snapshots are written by procedures; `plate_masked` is written by the application and not checked by the database.
 

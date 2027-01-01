@@ -34,7 +34,7 @@ p:has(img){break-after:avoid;break-inside:avoid;margin:0}
 .toc p{display:flex;align-items:baseline;margin:0;padding:.6pt 0;text-align:left}
 .toc i{flex:1;border-bottom:.7pt dotted #444;margin:0 4pt}
 .toc a{color:#000}
-.toc .l2{margin-top:6.5pt;font-weight:700}
+.toc .l2{margin-top:4.5pt;font-weight:700}
 .toc .l2 a,.toc .l2 span{color:#1F3864}
 
 .cover{page:cover;break-after:page;height:290mm;box-sizing:border-box;padding-top:32mm;text-align:center;font-size:13pt;line-height:1.35;hyphens:manual}

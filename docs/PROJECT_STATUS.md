@@ -146,16 +146,20 @@ python3 app/config.py                 # shows which server / socket will be used
 
 mysql -u root -p < sql/schema.sql
 mysql -u root -p < sql/seed_minimal.sql
+python3 sql/apply_parking_policy.py apply       # parking tables and columns; procedures.sql needs them
 mysql -u root -p campusflow < sql/procedures.sql
-mysql -u root -p campusflow < sql/jobs.sql
 mysql -u root -p campusflow < sql/triggers.sql
+mysql -u root -p campusflow < sql/jobs.sql
 mysql -u root -p campusflow < sql/views.sql
+mysql -u root -p campusflow < sql/parking_policy_phase_b.sql
 mysql -u root -p campusflow < sql/roles.sql     # always last; re-run after reloading procedures / views
 python3 sql/create_accounts.py
 mysql -u root -p campusflow < sql/events.sql    # the every-minute schedule; not needed for the tests
+mysql -u root -p campusflow < sql/parking_policy_events.sql    # the same for overstay fees
 
 bash sql/run_all_tests.sh             # dev server only: rebuilds campusflow, replaces cf_* accounts, restores them from .env
 mysql -u root -p campusflow < sql/events.sql    # again: the tests rebuild the database without events
+mysql -u root -p campusflow < sql/parking_policy_events.sql
 python3 sql/seed_demo.py              # optional demo data, also lost in the rebuild
 python3 sim/gate_simulator.py --vehicles 200 --guests 40 --requests 10000 --threads 8
 ```

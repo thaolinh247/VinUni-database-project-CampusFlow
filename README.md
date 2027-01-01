@@ -67,7 +67,7 @@ The campus already uses license plate recognition (LPR) cameras. This project do
 
 - **Consistency:** each vehicle has at most one open session, enforced by a `UNIQUE` constraint on a generated column plus row locking (`SELECT ... FOR UPDATE`) with a fixed lock order (vehicle → session → code / permit / pass). The same generated-column technique enforces at most one valid access code per vehicle.
 - **Concurrency:** different vehicles are processed in parallel at different gates without unnecessary contention; requests for the same vehicle are serialized.
-- **Integrity:** primary keys, foreign keys (including composite FKs that tie sessions, codes, passes and events to the same vehicle) and `CHECK` constraints (e.g. exit time ≥ entry time; exactly one authorization source per session: permit XOR guest pass); normalization analysed for all 17 relations: 15 are in BCNF under the unconditional functional dependencies; `vehicles` and `access_codes` deliberately keep derived values and are in 2NF. Every redundancy is documented in [`docs/ERD_schema.md`](docs/ERD_schema.md).
+- **Integrity:** primary keys, foreign keys (including composite FKs that tie sessions, codes, passes and events to the same vehicle) and `CHECK` constraints (e.g. exit time ≥ entry time; exactly one authorization source per session: permit XOR guest pass); normalization analysed for all 21 relations: 18 are in BCNF; `vehicles` and `parking_area_assignments` are in 2NF and `parking_violations` is in 1NF, each kept that way on purpose. Values fixed when a row is created, such as `access_codes.expires_at`, are treated as historical facts. Details: Section 2.2 and Appendix C of the [final report](docs/report/CampusFlow_report.pdf), and [`docs/ERD_schema.md`](docs/ERD_schema.md).
 - **Security:**
   - One MySQL account per role (`cf_guard`, `cf_owner`, `cf_admin`, `cf_analyst`) with least-privilege grants (MySQL roles in `sql/roles.sql`, column-level `UPDATE` for admins), plus `cf_auth`, which can only run the login lookup. The Flask backend keeps a separate connection pool for each account and runs every request with the account of the logged-in user's role, never with a shared privileged account.
   - Procedures run with `SQL SECURITY DEFINER`; the guard account can only execute the gate procedures and read masked views, owners only reach their own data through procedures, analysts only read analytical views.
@@ -275,12 +275,13 @@ mysql -u root -p campusflow < sql/parking_policy_events.sql
 # 2. All tests (drops and rebuilds `campusflow`; replaces the cf_* accounts, then restores them from .env)
 MYSQL="mysql -u root -p" bash sql/run_all_tests.sh
 #    The rebuilt database has no events, no demo data and no report indexes. Load them again before
-#    a demo; without the events, no OVERSTAY / EXPIRED_PASS alert will appear by itself:
-mysql -u root -p campusflow < sql/events.sql
+#    a demo; without the events, no OVERSTAY / EXPIRED_PASS alert or overstay fee will appear by itself:
 python3 sim/generate_history.py --events 10000 --end "$(date '+%Y-%m-%d %H:%M')"
 python3 sql/seed_demo.py
 mysql -u root -p campusflow < sql/indexes.sql
-#    Check: this must list ev_session_alerts and ev_revoke_expired_codes.
+mysql -u root -p campusflow < sql/events.sql
+mysql -u root -p campusflow < sql/parking_policy_events.sql
+#    Check: this must list ev_session_alerts, ev_revoke_expired_codes and ev_parking_policy_violations.
 mysql -u root -p -e "SHOW EVENTS FROM campusflow"
 
 # 3. Web app: http://127.0.0.1:5000 (needs FLASK_SECRET_KEY in .env and the accounts of step 1).
