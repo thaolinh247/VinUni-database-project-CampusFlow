@@ -273,13 +273,13 @@ We considered partitioning `gate_events` by month and rejected it. MySQL does no
 
 ## 6. Web Application
 
-### 6.1. Application Overview
+### 6.1 Application Overview
 
 The web application uses Python Flask, Bootstrap and Chart.js. All users sign in through one login form and receive an interface for their role. Users who open a page outside their role are denied access. At entry, access policies are evaluated as one part of the authorization decision. Entry and exit also depend on the relevant vehicle, credential and session rules; access policies do not govern exits. The campus parking policy separately covers parking areas, stay limits and parking violations.
 
-### 6.2. Role-Based Interfaces
+### 6.2 Role-Based Interfaces
 
-#### 6.2.1. Administrator
+#### 6.2.1 Administrator
 
 Administrators use an operations dashboard and manage people, vehicles, permits, gates and lanes, access policies and the blacklist. Vehicle ownership can be assigned to an unowned vehicle; recording a sale is a separate operation that transfers ownership and retires the former vehicle record. Access-policy rule fields cannot be edited after creation. An administrator creates a replacement policy and deactivates the old one. Parking records are described in Section 6.3.
 
@@ -300,47 +300,47 @@ Administrators use an operations dashboard and manage people, vehicles, permits,
 
 <img src="figures/fig3a_admin_parking_operations.png" width="520" alt="admin parking operations">
 
-*Figure 3a. Administrator parking operations: designated areas, advance registrations and the violation ledger.*
+*Figure 4. Administrator parking operations. The violation ledger is empty because the policy starts on 4 January 2027.*
 
-#### 6.2.2. Guard
+#### 6.2.2 Guard
 
 The guard selects a lane and enters the vehicle plate and, where applicable, a card or access code. The page displays the gate decision and refusal reason. A guard can request a manual override by entering a reason. The page also supports guest-pass issuance and cancellation, session monitoring, and alert resolution. Its parking controls are summarized in Section 6.3.
 
 <img src="figures/fig4_guard.png" width="520" alt="guard">
 
-*Figure 4. Guard dashboard with gate scanning and guest-pass issuance controls.*
+*Figure 5. Guard page after a second scan of a vehicle that is already on campus.*
 
-#### 6.2.3. Vehicle Owner
+#### 6.2.3 Vehicle Owner
 
 Owners view their registered vehicles and permit status, create access codes for another driver, and cancel unused codes. A newly created code is shown once as text and as a QR image. Owners can review visit history and filter it by date.
 
 <img src="figures/fig4a_owner_access_codes.png" width="520" alt="vehicle owner access codes">
 
-*Figure 4a. Vehicle Owner access-code creation and code history.*
+*Figure 6. A new access code, shown once to the vehicle owner as text and as a QR image.*
 
-#### 6.2.4. Analyst
+#### 6.2.4 Analyst
 
 Analysts use a traffic dashboard with 7-, 14-, 30- and 90-day ranges and a gate filter. It presents charts, summary values and supporting tables. Analysts can export the daily traffic table as a CSV file. Section 7 describes the analytics in detail.
 
-### 6.3. Campus Parking Policy
+### 6.3 Campus Parking Policy
 
 The Campus Parking Policy page is available to all four roles and states that the policy takes effect on 4 January 2027. It describes designated areas, a 24-hour stay limit, advance registration, EV parking rules, safety requirements and violation fees. This policy is separate from the gate access policies managed by the administrator.
 
-<h4 style="page-break-after: avoid; break-after: avoid;">6.3.1. Vehicle Classification and Parking Areas</h4>
+<h4 style="page-break-after: avoid; break-after: avoid;">6.3.1 Vehicle Classification and Parking Areas</h4>
 
 Administrators record whether a vehicle is electric, its campus-service category, and battery and charger details when known. Battery and compatible-charger fields are optional; blank values remain unknown, and the system does not verify physical charger compatibility. The policy requires campus taxis, motorbike taxis and ride-hailing vehicles to be electric.
 
 Designated areas are classified for cars, motorcycles, EVs, EV charging and dormitory parking. A guard assigns an open parking session to an area. The procedure checks vehicle type for car and motorcycle areas, electric status for EV and charging areas, and verified resident-student status for dormitory parking.
 
-#### 6.3.2. Long-Stay Registration
+#### 6.3.2 Long-Stay Registration
 
 A stay planned to exceed 24 hours must be registered by a guard at a security gate at least one working day before the 24-hour limit. The guard records the vehicle and expected entry and exit times. A matching registration can be linked to the resulting gate session. Administrators can review registrations and their notice deadlines. A verified resident-student vehicle is exempt from the 24-hour limit while recorded in the dormitory parking area.
 
 <img src="figures/fig4b_guard_parking_operations.png" width="520" alt="guard parking operations">
 
-*Figure 4b. Guard parking operations: long-stay registration and session parking actions.*
+*Figure 7. Guard parking operations: long-stay registration and session parking actions.*
 
-#### 6.3.3. Violations and Enforcement
+#### 6.3.3 Violations and Enforcement
 
 A guard manually reports improper parking against an open session and records its details. An overstay violation can arise after the standard 24-hour limit or a linked registration's expected exit time, whichever is later. The scheduled job records overstays for vehicles still on campus, and an exit-time trigger records qualifying overstays when a vehicle leaves before the next job run. Each started 24-hour period after the applicable limit is recorded as a violation. The fee is VND 120,000 for a car and VND 50,000 for a motorcycle per violation; fees are assigned to the Student Support Fund.
 
@@ -373,7 +373,7 @@ The administrator dashboard shows the current state of the campus. The analyst d
 
 <img src="figures/fig5_analyst.png" width="311" alt="analyst">
 
-*Figure 5. Analyst dashboard, last 14 days.*
+*Figure 8. Analyst dashboard, last 14 days.*
 
 We use ordinary views, because MySQL has no built-in materialized views and a summary table would need extra work to stay correct. The slowest measured report takes about 0.5 s at 100,000 events.
 
