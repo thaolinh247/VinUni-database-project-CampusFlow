@@ -78,16 +78,14 @@ Three decisions shaped the design. Cards and access codes are separate tables, b
 
 ### 2.2 Normalization
 
-We analysed all 21 relations against the functional dependencies that follow from the business rules. All attributes are atomic (1NF). The analysis covers base attributes only: generated columns are derived from the same row and exist to enforce constraints. Sixteen relations are in BCNF [1]; Appendix C lists the candidate keys and normal form of each. Five are deliberately left below 3NF:
+We analysed all 21 relations against the functional dependencies that follow from the business rules. All attributes are atomic (1NF). The analysis covers base attributes only: generated columns are derived from the same row and exist to enforce constraints. Historical values fixed at the time a row is created, such as `expires_at` in `access_codes`, `notice_deadline_at` in `parking_registrations`, and `fee_vnd` in `parking_violations`, are not treated as functional dependencies on current rules, because a later change to the code lifetime, the working-day rule, or the fee schedule must not alter existing records. Eighteen relations are in BCNF [1]; Appendix C lists the candidate keys and normal form of each. Three relations remain below 3NF:
 
 | Relation | Dependency that breaks 3NF | Why it is kept |
 |---------|----------|---------------|
-| `vehicles` | `plate_hmac` → `plate_enc`, `plate_masked`, `vehicle_type_id` | A plate repeats only after a sale. A separate table would add a join and a lock to every gate request |
-| `access_codes` | `created_at` → `expires_at` (always one hour) | A scan compares one stored value, and a future change of lifetime would not alter codes already issued |
-| `parking_registrations` | `expected_entry_at` → `notice_deadline_at` | A later change of the working-day rule would not alter registrations already filed |
-| `parking_area_assignments`, `parking_violations` | `session_id` → `vehicle_id` | The vehicle of a record is found without joining the sessions. A composite foreign key to `parking_sessions` rejects a wrong copy |
+| `vehicles` | `plate_hmac` -> `plate_enc`, `plate_masked`, `vehicle_type_id` | A plate repeats only after a sale. A separate table would add a join and a lock to every gate request |
+| `parking_area_assignments`, `parking_violations` | `session_id` -> `vehicle_id` | The vehicle of a record is found without joining the sessions. A composite foreign key to `parking_sessions` rejects a wrong copy |
 
-The first four relations are in 2NF. `parking_violations` is only in 1NF, because `session_id` is part of its candidate key {`session_id`, `violation_type`, `period_no`}.
+`vehicles` and `parking_area_assignments` are in 2NF. `parking_violations` is in 1NF, because `session_id` is part of its candidate key {`session_id`, `violation_type`, `period_no`}, and its `fee_fund` column is restricted by a CHECK constraint to the single value `'Student Support Fund'`.
 
 The dependency in `vehicles` holds although each AES-GCM encryption gives a different ciphertext. A second record for a plate is created only by a sale, and `sp_transfer_vehicle` copies the ciphertext, the masked plate and the vehicle type from the old record.
 
@@ -221,7 +219,7 @@ Gate requests look up single rows, and the keys of the schema already serve them
 | `gate_events (event_time)` | Rejected scans |
 | `parking_sessions (applied_person_type_id, entry_time)` | Reports by person type |
 
-A fifth index, on `audit_logs`, was added later, when the direction of a lane became editable. The view behind Q7 must now find the direction that was in force at the time of each event, and the changes of direction are recorded in `audit_logs`. In a separate benchmark of this revised view at 100,000 events, Q7 read 633,614 rows with the first four indexes and 9,658 with the fifth. These figures are not directly comparable with Q7 in Table 2, which was measured with the earlier view.
+A fifth index, `ix_audit_record_action_time` on `audit_logs (table_name, record_id, action, changed_at, audit_id)`, was added later, when the direction of a lane became editable. The view behind Q7 (`v_an_events`) must now find the direction that was in force at the time of each event, and changes of direction are recorded in `audit_logs`. In a separate benchmark of this revised view (recorded in `docs/benchmark/lane_direction_index_mysql84.txt` on a different machine from Table 2, so times are comparable only within that file), Q7 at 100,000 events read 633,614 rows (246.0 ms) with the first four indexes and 9,658 rows (11.2 ms) with the fifth. At 10,000 events, Q7 fell from 69,952 rows (27.0 ms) to 980 rows (1.2 ms). These figures are not directly comparable with Q7 in Table 2, which was measured with the earlier view.
 
 ### 5.2 Results
 
@@ -250,6 +248,19 @@ After:   Index lookup on s using ix_sessions_exit_time (exit_time=NULL)
                                                  (actual rows=49)
 ```
 
+For Q7 with the revised `v_an_events` view at 100,000 events (4 vs 5 indexes), the dependent subquery on `audit_logs` changed from a full table scan repeated 389 times to an index lookup:
+
+```
+Before (4 indexes, 247 ms):
+  -> Table scan on a  (cost=160 rows=1602) (actual time=0.00157..0.517 rows=1602 loops=389)
+
+After (5 indexes, 11.1 ms):
+  -> Index lookup on a using ix_audit_record_action_time
+       (table_name='gate_lanes', record_id=e.lane_id, action='UPDATE'),
+       with index condition: (a.changed_at >= e.event_time)
+     (cost=0.283 rows=1) (actual time=0.00149..0.00149 rows=0 loops=389)
+```
+
 - **Selective queries gain most.** Only 49 of 47,500 sessions are open, so Q6 reads 99% fewer rows. At 10,000 events the pattern is the same: Q6 falls from 4,781 to 31 rows.
 - **Q2 is not helped.** It reads the whole history, so no index on a date can reduce its work. We do not credit the indexes with its shorter time.
 - **Q1 depends on the optimizer.** In two of eight rebuilds MySQL chose another plan and read 88,545 rows after indexing.
@@ -267,13 +278,19 @@ The application uses Python Flask, Bootstrap and Chart.js. All roles use one log
 | Entity | Create | Read | Update | Delete or deactivate |
 |---|--|----|-----|-----|
 | People | Yes | Search, filter, sort | All fields | Deactivate |
-| Vehicles | Register | Exact plate, filter, sort | Assign an owner, record a sale | Retired by a sale |
+| Vehicles | Register | Exact plate, filter, sort | Assign an owner, record a sale, update parking attributes | Retired by a sale |
 | Permits | Issue | Exact plate, filter, sort | Suspend, reactivate | Revoke |
 | Gates and lanes | Yes | List by gate | Rename a lane, change its direction | Deactivate a lane |
 | Policies | Yes | Filter, sort | Replaced by a new policy | Deactivate; delete if never used |
 | Bans | Yes | Exact plate, filter, sort |  | End a ban, or delete it before it starts |
+| Long-stay registrations | Guard | Admin, guard | Re-filing replaces dates | None |
+| Area assignments | Guard | Admin, guard | New row replaces current area | None (append-only) |
+| Parking violations | Guard or scheduled job | Admin, guard | Guard records notice; admin records relocation cost | None |
+| Access codes | Owner | Owner | None | Cancel unused code |
 
 *Table 3. Entity management on the web.*
+
+The parking policy pages extend both the administrator and guard views. Administrators open `/admin/parking` to inspect long-stay registrations, area assignments and violations, record relocation costs, and update a vehicle's electric-vehicle and service attributes at `/admin/vehicles/<id>/parking-policy`. A shared policy reference page is available at `/parking-policy`. Guards submit long-stay registrations, assign parking areas, record improper parking, and mark owners as notified from the guard page. Owners use `/owner`, `/owner/codes` and `/owner/history` to manage single-use access codes and review their past visits.
 
 <img src="figures/fig3_people.png" width="435" alt="people">
 
@@ -443,7 +460,7 @@ A dashed box stands for a table whose attributes appear in another diagram. A qu
 
 ## Appendix C. Candidate Keys and Normal Forms
 
-The functional dependencies come from the business rules and from the procedures that write each attribute. A dependency is listed only if its determinant is not a candidate key; a relation without any is in BCNF. A UNIQUE column that may be NULL is not a candidate key. Dependencies that hold only when a nullable column is set, such as `permit_id` → `vehicle_id` in sessions, are not part of this analysis; composite foreign keys keep those values consistent. The fee of a violation is a historical fact, the amount in force at the time, so it is not treated as dependent on the vehicle type.
+The functional dependencies come from the business rules and from the procedures that write each attribute. A dependency is listed only if its determinant is not a candidate key; a relation without any is in BCNF. A UNIQUE column that may be NULL is not a candidate key. Dependencies that hold only when a nullable column is set, such as `permit_id` -> `vehicle_id` in sessions, are not part of this analysis; composite foreign keys keep those values consistent. Historical values fixed when a row is created (`expires_at` in `access_codes`, `notice_deadline_at` in `parking_registrations`, and `fee_vnd` in `parking_violations`) are not treated as functional dependencies on current policy rules.
 
 | Relation | Candidate keys | Other dependencies | Normal form |
 |--------|--------|------------|---|
@@ -451,10 +468,10 @@ The functional dependencies come from the business rules and from the procedures
 | `persons` | {person_id}, {email} | None | BCNF |
 | `app_users` | {user_id}, {username}, {person_id, role} | None | BCNF |
 | `vehicle_types` | {vehicle_type_id}, {name} | None | BCNF |
-| `vehicles` | {vehicle_id} | `plate_hmac` → `plate_enc`, `plate_masked`, `vehicle_type_id`; `plate_enc` → `plate_hmac` | 2NF |
+| `vehicles` | {vehicle_id} | `plate_hmac` -> `plate_enc`, `plate_masked`, `vehicle_type_id`; `plate_enc` -> `plate_hmac` | 2NF |
 | `permits` | {permit_id} | None | BCNF |
 | `cards` | {card_id}, {card_uid_hmac} | None | BCNF |
-| `access_codes` | {code_id}, {code_hmac} | `created_at` → `expires_at`; `expires_at` → `created_at` | 2NF |
+| `access_codes` | {code_id}, {code_hmac} | None | BCNF |
 | `gates` | {gate_id}, {gate_name} | None | BCNF |
 | `gate_lanes` | {lane_id}, {gate_id, lane_name} | None | BCNF |
 | `access_policies` | {policy_id} | None | BCNF |
@@ -465,9 +482,9 @@ The functional dependencies come from the business rules and from the procedures
 | `alerts` | {alert_id} | None | BCNF |
 | `audit_logs` | {audit_id} | None | BCNF |
 | `parking_areas` | {area_id}, {area_code}, {area_name} | None | BCNF |
-| `parking_registrations` | {registration_id} | `expected_entry_at` → `notice_deadline_at` | 2NF |
-| `parking_area_assignments` | {assignment_id} | `session_id` → `vehicle_id` | 2NF |
-| `parking_violations` | {violation_id}, {session_id, violation_type, period_no} | `session_id` → `vehicle_id`; `fee_fund` has one allowed value | 1NF |
+| `parking_registrations` | {registration_id} | None | BCNF |
+| `parking_area_assignments` | {assignment_id} | `session_id` -> `vehicle_id` | 2NF |
+| `parking_violations` | {violation_id}, {session_id, violation_type, period_no} | `session_id` -> `vehicle_id`; `fee_fund` has one allowed value | 1NF |
 
 ## Appendix D. Benchmark at 10,000 Gate Events
 
