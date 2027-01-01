@@ -45,3 +45,4 @@ p:has(img){break-after:avoid;break-inside:avoid;margin:0}
 .cover table{width:auto;table-layout:auto;margin:6pt auto 0;border:0;font-size:13pt;line-height:1.35}
 .cover td{padding:1.7pt 17pt}
 .cover .date{position:absolute;top:739pt;left:0;right:0}
+p:has(img) + p{text-align:center}
