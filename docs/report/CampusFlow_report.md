@@ -7,7 +7,7 @@ member: Nguyen Minh Quyen, V202502105
 member: Huynh Le Hoang Ngoc, V202502957
 member: Le Hai Ngoc, V202502204
 member: Pham Thao Linh, V202502127
-date: Hanoi, December 2026
+date: Hanoi, January 2027
 ---
 
 ## 1. Introduction and Requirements
